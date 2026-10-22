@@ -123,14 +123,21 @@ def download_verified(ftp, remote_path, local_path, progress=None, total=None):
 
 # ---- title updates and DLC
 
+STFS_HEADER = 0x500
+
+
 def stfs_info(path):
     """(kind, title_id, content_type, display name) of a title update or DLC file, or None."""
     try:
         with open(path, "rb") as f:
-            header = f.read(0x500)
+            return parse_stfs_header(f.read(STFS_HEADER))
     except OSError:
         return None
-    if len(header) < 0x500 or header[:4] not in STFS_MAGICS:
+
+
+def parse_stfs_header(header):
+    """stfs_info() from the first STFS_HEADER bytes of a package, or None."""
+    if len(header) < STFS_HEADER or header[:4] not in STFS_MAGICS:
         return None
     content_type, = struct.unpack_from(">I", header, 0x344)
     title_id, = struct.unpack_from(">I", header, 0x360)
@@ -159,29 +166,45 @@ def pending_packages(ftp, game_folders):
 
     A game folder copied from a disc keeps, under Content\\0000000000000000\\, the
     data the console would have installed from that disc. Battlefield 4 waits
-    forever on its loading screen without it. Returns [{"game", "source",
-    "destination", "size"}].
+    forever on its loading screen without it. The destination comes from each
+    package's own header: install and add-on discs keep their packages under a
+    generic FFED2000\\FFFFFFFF folder that is not where they belong.
+    Returns [{"game", "name", "source", "destination", "size"}].
     """
-    found = []
+    found, present = [], {}
     for folder in game_folders:
         root = folder + "/Content/0000000000000000"
         for title, title_dir in netiso_console.list_dir(ftp, root):
             for kind, kind_dir in netiso_console.list_dir(ftp, "%s/%s" % (root, title)) if title_dir else []:
                 if not kind_dir:
                     continue
-                destination_dir = "%s/%s/%s" % (CONTENT_ROOT, title, kind)
-                present = {n.lower() for n, d in netiso_console.list_dir(ftp, destination_dir) if not d}
                 for name, is_dir in netiso_console.list_dir(ftp, "%s/%s/%s" % (root, title, kind)):
-                    if is_dir or name.lower() in present:
+                    if is_dir:
                         continue
                     source = "%s/%s/%s/%s" % (root, title, kind, name)
+                    info = parse_stfs_header(netiso_console.read_head(ftp, source, STFS_HEADER))
+                    if info is None:
+                        continue
+                    destination = package_destination(name, info)
+                    folder_there = destination.rsplit("/", 1)[0]
+                    if folder_there not in present:
+                        present[folder_there] = {n.lower() for n, d in
+                                                 netiso_console.list_dir(ftp, folder_there) if not d}
+                    if name.lower() in present[folder_there]:
+                        continue
                     try:
                         size = ftp.size(source) or 0
                     except ftplib.Error:
                         size = 0
-                    found.append({"game": folder.rsplit("/", 1)[-1], "source": source,
-                                  "destination": "%s/%s" % (destination_dir, name), "size": size})
+                    found.append({"game": folder.rsplit("/", 1)[-1], "name": info[3] or name,
+                                  "source": source, "destination": destination, "size": size})
     return found
+
+
+def is_required(package):
+    """Packages a game needs before it plays (HD content, multi-part installs), pre-ticked;
+    DLC and language packs are left for the player to choose."""
+    return bool(re.search(r"hd content|install|part\s*\d", package["name"], re.IGNORECASE))
 
 
 def copy_on_console(ftp, source, destination, work_folder, progress=None):

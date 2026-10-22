@@ -75,12 +75,17 @@ class PendingPackageTests(unittest.TestCase):
             def size(self, path):
                 return files[path]
 
-        original = k.netiso_console.list_dir
-        k.netiso_console.list_dir = list_dir
-        self.addCleanup(setattr, k.netiso_console, "list_dir", original)
+        def read_head(ftp, path, size):
+            return stfs(b"PIRS", 0x00000002, 0x454109BA, "Battlefield 4 HD Content")
+
+        for name, fake in (("list_dir", list_dir), ("read_head", read_head)):
+            self.addCleanup(setattr, k.netiso_console, name, getattr(k.netiso_console, name))
+            setattr(k.netiso_console, name, fake)
         found = k.pending_packages(Ftp(), [game])
+        self.assertTrue(k.is_required(found[0]))
+        self.assertFalse(k.is_required({"name": "French Voice Pack"}))
         self.assertEqual(found, [{
-            "game": "Battlefield 4 (Disc 1)",
+            "game": "Battlefield 4 (Disc 1)", "name": "Battlefield 4 HD Content",
             "source": game + "/Content/0000000000000000/454109BA/00000002/454109BA00000000",
             "destination": "/Hdd1/Content/0000000000000000/454109BA/00000002/454109BA00000000",
             "size": 1948311552}])

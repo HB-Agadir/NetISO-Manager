@@ -891,12 +891,45 @@ class App(tk.Tk):
 
     def _offer_packages(self, settings, pending):
         """Game folders holding data the console never installed (Battlefield 4's HD
-        content): the game waits on its loading screen without it."""
-        games = sorted({p["game"] for p in pending})
-        size = sum(p["size"] for p in pending) / 2 ** 30
-        if self.busy or not messagebox.askyesno("NetISO Manager", tr(
-                "packages_ask", games="\n".join(games), size=size)):
+        content: the game waits on its loading screen without it). The player picks:
+        required installs are ticked, DLC and language packs are not."""
+        if self.busy:
             return
+        window = tk.Toplevel(self)
+        window.title(tr("packages_title"))
+        ttk.Label(window, text=tr("packages_ask"), wraplength=560, justify="left").pack(
+            fill="x", padx=10, pady=(10, 6))
+        boxes = ttk.Frame(window)
+        boxes.pack(fill="both", expand=True, padx=10)
+        chosen = []
+        total = tk.StringVar()
+
+        def update(*_args):
+            total.set(tr("packages_total", size=sum(
+                p["size"] for p, v in chosen if v.get()) / 2 ** 30))
+
+        for package in sorted(pending, key=lambda p: (p["game"].lower(), p["name"].lower())):
+            ticked = tk.BooleanVar(value=netiso_content.is_required(package))
+            size = ("%.1f %s" % (package["size"] / 2 ** 30, tr("gigabytes")) if package["size"] >= 2 ** 30
+                    else "%d %s" % (max(1, package["size"] // 2 ** 20), tr("megabytes")))
+            ttk.Checkbutton(boxes, variable=ticked, command=update, text="%s : %s (%s)" % (
+                package["game"], package["name"], size)).pack(anchor="w")
+            chosen.append((package, ticked))
+        update()
+        ttk.Label(window, textvariable=total).pack(anchor="w", padx=10, pady=6)
+        row = ttk.Frame(window)
+        row.pack(pady=(0, 10))
+
+        def install():
+            selected = [p for p, v in chosen if v.get()]
+            window.destroy()
+            if selected:
+                self._install_packages(settings, selected)
+
+        ttk.Button(row, text=tr("packages_install"), command=install).pack(side="left", padx=4)
+        ttk.Button(row, text=tr("cancel"), command=window.destroy).pack(side="left", padx=4)
+
+    def _install_packages(self, settings, pending):
         self._set_busy(True)
 
         def work():
