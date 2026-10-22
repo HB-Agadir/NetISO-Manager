@@ -154,6 +154,49 @@ def install_package(ftp, path, progress=None):
     return destination
 
 
+def pending_packages(ftp, game_folders):
+    """Install packages inside game folders that the console's Content folder lacks.
+
+    A game folder copied from a disc keeps, under Content\\0000000000000000\\, the
+    data the console would have installed from that disc. Battlefield 4 waits
+    forever on its loading screen without it. Returns [{"game", "source",
+    "destination", "size"}].
+    """
+    found = []
+    for folder in game_folders:
+        root = folder + "/Content/0000000000000000"
+        for title, title_dir in netiso_console.list_dir(ftp, root):
+            for kind, kind_dir in netiso_console.list_dir(ftp, "%s/%s" % (root, title)) if title_dir else []:
+                if not kind_dir:
+                    continue
+                destination_dir = "%s/%s/%s" % (CONTENT_ROOT, title, kind)
+                present = {n.lower() for n, d in netiso_console.list_dir(ftp, destination_dir) if not d}
+                for name, is_dir in netiso_console.list_dir(ftp, "%s/%s/%s" % (root, title, kind)):
+                    if is_dir or name.lower() in present:
+                        continue
+                    source = "%s/%s/%s/%s" % (root, title, kind, name)
+                    try:
+                        size = ftp.size(source) or 0
+                    except ftplib.Error:
+                        size = 0
+                    found.append({"game": folder.rsplit("/", 1)[-1], "source": source,
+                                  "destination": "%s/%s" % (destination_dir, name), "size": size})
+    return found
+
+
+def copy_on_console(ftp, source, destination, work_folder, progress=None):
+    """Copies a console file to another console folder. Aurora's FTP cannot copy in
+    place, so the file goes through the PC, its CRC32 checked on each leg."""
+    local = os.path.join(work_folder, os.path.basename(source) + ".netiso")
+    try:
+        download_verified(ftp, source, local, (lambda d, t: progress(d, 2 * t)) if progress else None)
+        size = os.path.getsize(local)
+        upload_verified(ftp, local, destination, (lambda d, t: progress(size + d, 2 * size)) if progress else None)
+    finally:
+        if os.path.exists(local):
+            os.remove(local)
+
+
 # ---- game usage, from Aurora's databases
 
 def filetime_to_datetime(value):

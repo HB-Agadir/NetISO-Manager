@@ -1,10 +1,12 @@
 """NetISO Manager: pick ISO folders, show the games in Aurora, serve them to the console."""
 
+import ftplib
 import json
 import os
 import queue
 import socket
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -173,7 +175,10 @@ class ChecksWindow(tk.Toplevel):
             self.text.tag_configure(status, foreground=colour, font=("Segoe UI", 9, "bold"))
         self.text.insert("end", tr("check_running"))
         self.text.configure(state="disabled")
-        ttk.Button(self, text=tr("report_button"), command=app._copy_report).pack(pady=(0, 8))
+        row = ttk.Frame(self)
+        row.pack(pady=(0, 8))
+        ttk.Button(row, text=tr("report_button"), command=app._copy_report).pack(side="left", padx=4)
+        ttk.Button(row, text=tr("issue_button"), command=app._report_issue).pack(side="left", padx=4)
         self.protocol("WM_DELETE_WINDOW", self.close)
 
     def show(self, results):
@@ -460,6 +465,8 @@ class App(tk.Tk):
                         self.states = states
                         self._fill_tree()
                     self._log(message)
+                elif kind == "packages":
+                    self._offer_packages(*payload)
                 elif kind == "view":
                     view, image, info, seconds = payload
                     if view is self.view:
@@ -704,16 +711,20 @@ class App(tk.Tk):
         self._set_busy(True)
         self._log(tr("sync_start", count=len(tiles), host=settings["console_ip"]))
 
+        pending = []
+
         def work():
             try:
                 states = netiso_console.sync(
                     settings, tiles, stub, lambda text: self.events.put(("log", text)),
-                    pc_ip, lambda old: self.events.put(("address", (pc_ip, old))))
+                    pc_ip, lambda old: self.events.put(("address", (pc_ip, old))), pending)
                 sent = sum(1 for state in states.values() if state == "netiso")
                 message = tr("sync_done", netiso=sent, console=len(states) - sent)
             except (netiso_console.ConsoleError, netiso_iso.IsoError) as error:
                 states, message = None, tr("sync_failed", error=error)
             self.events.put(("pushed", (message, states)))
+            if pending:
+                self.events.put(("packages", (settings, pending)))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -878,6 +889,37 @@ class App(tk.Tk):
             self.settings["update_dismissed"] = tag
             save_settings(self._collect_settings())
 
+    def _offer_packages(self, settings, pending):
+        """Game folders holding data the console never installed (Battlefield 4's HD
+        content): the game waits on its loading screen without it."""
+        games = sorted({p["game"] for p in pending})
+        size = sum(p["size"] for p in pending) / 2 ** 30
+        if self.busy or not messagebox.askyesno("NetISO Manager", tr(
+                "packages_ask", games="\n".join(games), size=size)):
+            return
+        self._set_busy(True)
+
+        def work():
+            done = 0
+            try:
+                ftp = netiso_console.connect(settings["console_ip"], settings["ftp_user"],
+                                             settings["ftp_password"])
+                try:
+                    for package in pending:
+                        self.events.put(("log", tr("package_copying", game=package["game"],
+                                                   size=package["size"] / 2 ** 30)))
+                        netiso_content.copy_on_console(ftp, package["source"], package["destination"],
+                                                       tempfile.gettempdir())
+                        done += 1
+                finally:
+                    ftp.quit()
+                message = tr("packages_done", count=done)
+            except (netiso_console.ConsoleError, OSError, ftplib.Error) as error:
+                message = tr("packages_failed", count=done, error=error)
+            self.events.put(("pushed", (message, None)))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _test_setup(self):
         settings = dict(self._collect_settings())
         save_settings(settings)
@@ -898,6 +940,13 @@ class App(tk.Tk):
         self.clipboard_clear()
         self.clipboard_append(report)
         messagebox.showinfo("NetISO Manager", tr("report_copied"))
+
+    def _report_issue(self):
+        """Opens a new GitHub issue holding the diagnostic report; the user reads it and sends it."""
+        report = netiso_tools.diagnostic_report(
+            self._collect_settings(), self.last_checks, self.tiles,
+            self.log.get("1.0", "end-1c"), self.server.running)
+        webbrowser.open(netiso_tools.issue_url(report))
 
     def _find_console(self):
         self.find_button.configure(state="disabled")

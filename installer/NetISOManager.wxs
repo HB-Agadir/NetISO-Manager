@@ -49,6 +49,10 @@
                 Target="[INSTALLFOLDER]_internal\docs\Guide_fr.html" />
       <Shortcut Id="GuideEn" Name="User guide (English)"
                 Target="[INSTALLFOLDER]_internal\docs\Guide_en.html" />
+      <!-- Removes the app the same way as Windows' "Installed apps": settings in
+           %APPDATA%\NetISOManager and everything on the console are left as they are. -->
+      <Shortcut Id="Uninstall" Name="Uninstall NetISO Manager" Target="[System64Folder]msiexec.exe"
+                Arguments="/x [ProductCode]" />
       <RemoveFolder Id="RemoveMenuFolder" On="uninstall" />
       <RegistryValue Root="HKCU" Key="Software\NetISOManager" Name="installed" Type="integer"
                      Value="1" KeyPath="yes" />

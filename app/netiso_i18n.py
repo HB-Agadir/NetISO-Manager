@@ -156,6 +156,7 @@ _TEXTS = {
         "Aurora's web server not reachable or login refused: only the console screen window "
         "needs it.",
         "خادم ويب Aurora غير متاح أو رُفض الدخول: نافذة شاشة الجهاز وحدها تحتاجه."),
+    "issue_button": ("Signaler sur GitHub", "Report on GitHub", "الإبلاغ على GitHub"),
     "report_copied": (
         "Rapport copié dans le presse-papiers. Il ne contient ni mot de passe, ni adresse "
         "complète, ni nom d'utilisateur : collez-le dans votre message.",
@@ -400,6 +401,28 @@ _TEXTS = {
         "Windows classe ce réseau comme Public : son pare-feu bloque la console.",
         "Windows treats this network as Public: its firewall blocks the console.",
         "يعتبر Windows هذه الشبكة عامة: جداره الناري يحجب الجهاز."),
+    "packages_ask": (
+        "Ces jeux installés sur la console contiennent des données que la console n'a jamais "
+        "installées. Sans elles, un jeu peut rester bloqué sur son écran de chargement "
+        "(c'est le cas de Battlefield 4) :\n\n{games}\n\nLes installer maintenant ({size:.1f} Go) ? "
+        "Les fichiers passent par ce PC et sont vérifiés. Aurora doit rester ouvert pendant la copie.",
+        "These games installed on the console hold data the console never installed. Without "
+        "it, a game can stay on its loading screen (Battlefield 4 does):\n\n{games}\n\nInstall "
+        "it now ({size:.1f} GB)? The files go through this PC and are checked. Aurora must stay "
+        "open during the copy.",
+        "هذه الألعاب المثبتة على الجهاز تحتوي على بيانات لم يثبتها الجهاز أبدا. بدونها قد تبقى "
+        "اللعبة عالقة على شاشة التحميل (مثل Battlefield 4):\n\n{games}\n\nتثبيتها الآن "
+        "({size:.1f} جيغابايت)؟ تمر الملفات عبر هذا الحاسوب ويتم التحقق منها. يجب أن يبقى Aurora "
+        "مفتوحا أثناء النسخ."),
+    "package_copying": ("Copie des données de {game} ({size:.1f} Go)...",
+                        "Copying the data of {game} ({size:.1f} GB)...",
+                        "نسخ بيانات {game} ({size:.1f} جيغابايت)..."),
+    "packages_done": ("{count} paquet(s) installé(s) et vérifié(s).",
+                      "{count} package(s) installed and checked.",
+                      "تم تثبيت {count} حزمة والتحقق منها."),
+    "packages_failed": ("Installation interrompue après {count} paquet(s) : {error}",
+                        "Installation stopped after {count} package(s): {error}",
+                        "توقف التثبيت بعد {count} حزمة: {error}"),
     "aurora_refreshed": ("Aurora relancé pour mettre à jour sa liste de jeux.",
                          "Aurora restarted to bring its game list up to date.",
                          "تمت إعادة تشغيل Aurora لتحديث قائمة الألعاب."),

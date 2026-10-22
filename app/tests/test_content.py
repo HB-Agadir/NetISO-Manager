@@ -54,12 +54,44 @@ class PackageTests(unittest.TestCase):
             k.install_package(None, self.write("game.iso", b"\0" * 0x600))
 
 
+class PendingPackageTests(unittest.TestCase):
+    """Battlefield 4: its disc 1 folder holds the HD content the console never installed."""
+
+    def test_finds_packages_missing_from_the_console(self):
+        game = "/Hdd1/Games/Battlefield 4 (Disc 1)"
+        files = {game + "/Content/0000000000000000/454109BA/00000002/454109BA00000000": 1948311552,
+                 game + "/Content/0000000000000000/454109BA/00000002/already_there": 10,
+                 "/Hdd1/Content/0000000000000000/454109BA/00000002/already_there": 10}
+
+        def list_dir(ftp, folder):
+            names = {}
+            for path in files:
+                if path.startswith(folder + "/"):
+                    rest = path[len(folder) + 1:].split("/")
+                    names[rest[0]] = len(rest) > 1
+            return sorted(names.items())
+
+        class Ftp:
+            def size(self, path):
+                return files[path]
+
+        original = k.netiso_console.list_dir
+        k.netiso_console.list_dir = list_dir
+        self.addCleanup(setattr, k.netiso_console, "list_dir", original)
+        found = k.pending_packages(Ftp(), [game])
+        self.assertEqual(found, [{
+            "game": "Battlefield 4 (Disc 1)",
+            "source": game + "/Content/0000000000000000/454109BA/00000002/454109BA00000000",
+            "destination": "/Hdd1/Content/0000000000000000/454109BA/00000002/454109BA00000000",
+            "size": 1948311552}])
+
+
 class CrcTests(unittest.TestCase):
     def test_reads_aurora_xcrc_reply(self):
         class Ftp:
             def sendcmd(self, command):
                 return "211-Calculating CRC32 hash, please wait...\n 08EA12AE\n211 END"
-        self.assertEqual(k.remote_crc32(Ftp(), "/x"), zlib.crc32(b"192.168.1.14"))
+        self.assertEqual(k.remote_crc32(Ftp(), "/x"), 0x08EA12AE)
 
 
 class UsageTests(unittest.TestCase):

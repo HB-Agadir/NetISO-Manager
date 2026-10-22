@@ -415,7 +415,7 @@ class PcAddressTests(unittest.TestCase):
     def setUp(self):
         self.files = {"/Hdd1/launch.ini": self.INI.encode("latin-1"),
                       "/Hdd1/Apps/NetISO.xex": b"plugin",
-                      "/Hdd1/Apps/NetISO.xex.txt": b"192.168.1.100"}
+                      "/Hdd1/Apps/NetISO.xex.txt": b"192.0.2.100"}
         self.written = []
 
         def read_file(ftp, path):
@@ -437,25 +437,25 @@ class PcAddressTests(unittest.TestCase):
         return netiso_console.check_pc_address(None, pc_ip, self.log.append)
 
     def test_rewrites_an_old_address_and_says_so(self):
-        self.assertEqual(self.check("192.168.1.101"), "192.168.1.100")
-        self.assertEqual(self.files["/Hdd1/Apps/NetISO.xex.txt"], b"192.168.1.101")
+        self.assertEqual(self.check("192.0.2.101"), "192.0.2.100")
+        self.assertEqual(self.files["/Hdd1/Apps/NetISO.xex.txt"], b"192.0.2.101")
         self.assertEqual(len(self.log), 1)
 
     def test_leaves_the_right_address_alone(self):
-        self.assertIsNone(self.check("192.168.1.100"))
+        self.assertIsNone(self.check("192.0.2.100"))
         self.assertEqual(self.written, [])
 
     def test_writes_a_missing_address_file(self):
         del self.files["/Hdd1/Apps/NetISO.xex.txt"]
-        self.assertEqual(self.check("192.168.1.101"), "")
-        self.assertEqual(self.files["/Hdd1/Apps/NetISO.xex.txt"], b"192.168.1.101")
+        self.assertEqual(self.check("192.0.2.101"), "")
+        self.assertEqual(self.files["/Hdd1/Apps/NetISO.xex.txt"], b"192.0.2.101")
 
     def test_does_nothing_when_the_plugin_is_not_installed(self):
         self.files["/Hdd1/launch.ini"] = LaunchIniTests.INI.encode("latin-1")
-        self.assertIsNone(self.check("192.168.1.101"))
+        self.assertIsNone(self.check("192.0.2.101"))
         del self.files["/Hdd1/Apps/NetISO.xex"]
         self.files["/Hdd1/launch.ini"] = self.INI.encode("latin-1")
-        self.assertIsNone(self.check("192.168.1.101"))
+        self.assertIsNone(self.check("192.0.2.101"))
         self.assertEqual(self.written, [])
 
 

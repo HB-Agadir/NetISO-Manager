@@ -25,6 +25,8 @@ from netiso_i18n import tr
 APP_VERSION = "1.3.0"
 RELEASES_API = "https://api.github.com/repos/HB-Agadir/NetISO-Manager/releases/latest"
 RELEASES_PAGE = "https://github.com/HB-Agadir/NetISO-Manager/releases/latest"
+NEW_ISSUE = "https://github.com/HB-Agadir/NetISO-Manager/issues/new"
+ISSUE_BODY_MAX = 6000            # browsers and GitHub refuse very long addresses
 FTP_PORT = 21
 NOVA_PORT = netiso_nova.PORT
 
@@ -231,6 +233,14 @@ def scrub(text):
     if len(user) > 2:
         text = re.sub(re.escape(user), "<user>", text, flags=re.IGNORECASE)
     return text
+
+
+def issue_url(report):
+    """Address of a new GitHub issue pre-filled with the report (its start, when too long)."""
+    import urllib.parse
+    body = "Describe what happened:\n\n\n```\n%s```\n" % report[:ISSUE_BODY_MAX]
+    return NEW_ISSUE + "?" + urllib.parse.urlencode(
+        {"title": "Problem with NetISO Manager %s" % APP_VERSION, "body": body})
 
 
 def diagnostic_report(settings, checks, tiles, log_text, server_running, max_log_lines=60):

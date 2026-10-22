@@ -124,8 +124,11 @@ def xex_game_key(header):
     return title_id, disc
 
 
-def installed_games(ftp, game_folders, drives, skip_root, progress=None):
+def installed_games(ftp, game_folders, drives, skip_root, progress=None, with_content=None):
     """Returns the set of (title_id, disc) installed on the console.
+
+    with_content, when a list, receives the game folders that hold a Content
+    folder: data the disc would have installed (Battlefield 4's HD content).
 
     Looks for extracted games (a default.xex up to two levels under each game
     folder) and for Games on Demand under each drive's Content folder. Tiles
@@ -143,6 +146,8 @@ def installed_games(ftp, game_folders, drives, skip_root, progress=None):
                 found.add(key)
                 if progress:
                     progress("%s  %08X" % (folder, key[0]))
+            if with_content is not None and any(d and n.lower() == "content" for n, d in entries):
+                with_content.append(folder)
             return
         if depth > 0:
             for name, is_dir in entries:
@@ -236,12 +241,14 @@ def send_tile(ftp, remote_root, name, files):
         write_file(ftp, "%s/%s" % (tile_dir, filename), data)
 
 
-def sync(settings, tiles, stub, log, pc_ip=None, address_fixed=None):
+def sync(settings, tiles, stub, log, pc_ip=None, address_fixed=None, pending_packages=None):
     """Brings the console's tiles in line with the PC's ISOs.
 
     Returns {tile name: state} where state is "console" (installed there, no
     tile) or "netiso" (tile sent). With pc_ip, also corrects the address the
     plugin uses (check_pc_address) and calls address_fixed(old) when it did.
+    pending_packages, when a list, receives the install packages that game
+    folders hold but the console's Content folder lacks (netiso_content).
     """
     remote_root = "/" + settings["remote_root"].strip("/")
     tiles_scan_path(remote_root)  # refuses a drive root: tiles need a folder of their own
@@ -254,7 +261,12 @@ def sync(settings, tiles, stub, log, pc_ip=None, address_fixed=None):
             if old is not None and address_fixed:
                 address_fixed(old)
         log(tr("looking_installed"))
-        installed = installed_games(ftp, settings["console_game_folders"], drives, remote_root)
+        with_content = [] if pending_packages is not None else None
+        installed = installed_games(ftp, settings["console_game_folders"], drives, remote_root,
+                                    with_content=with_content)
+        if with_content:
+            import netiso_content  # imports this module: loaded here, not at the top
+            pending_packages.extend(netiso_content.pending_packages(ftp, with_content))
         log(tr("installed_count", count=len(installed)))
         to_send, to_remove = plan_sync(tiles, installed, existing_tiles(ftp, remote_root))
         for name in to_remove:
