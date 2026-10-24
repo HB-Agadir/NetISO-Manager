@@ -48,7 +48,7 @@ The user guide opens from the link at the top of the app. It is also in [docs/Gu
 
 - An RGH or JTAG Xbox 360 with DashLaunch and Aurora 0.7b.
 - The `NetISO.xex` 1.0 plugin by cOz. It ships with NetISO Manager, unmodified, and is installed by the setup button.
-- A 64-bit Windows PC on the same network as the console, preferably wired. Running from source needs Python 3 with Tkinter.
+- A 64-bit Windows PC on the same network as the console, preferably wired. Running from source needs Python 3 and PySide6 (`pip install PySide6-Essentials`).
 - Your own ISOs or game folders, from games you own.
 
 ## Quick start
@@ -102,11 +102,7 @@ Technical details, including the obstacles met along the way, are in [docs/NOTES
 ## Tests
 
 ```
-python app/tests/test_core.py
-python app/tests/test_app.py
-python app/tests/test_cleanup.py
-python app/tests/test_folders.py
-python app/tests/test_nova.py
+python -m unittest discover -s app/tests
 ```
 
 ## Support the project

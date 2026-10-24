@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -151,6 +152,29 @@ class CoverTests(unittest.TestCase):
         self.assertEqual(k.cover_urls(info), [("http://x/front/2", "http://x/sm/2"),
                                               ("http://x/front/1", "http://x/sm/1")])
         self.assertEqual(k.cover_urls(b"not json"), [])
+
+    def test_downloads_only_missing_covers_and_never_reads_a_missing_file(self):
+        info = json.dumps([{"front": "http://x/front/7", "official": True}]).encode()
+        tree = {k.GAMEDATA_ROOT: [("454109BA_00000025", True), ("4D5307F4_00000001", True)],
+                k.GAMEDATA_ROOT + "/454109BA_00000025": [("GameCoverInfo.bin", False)],
+                k.GAMEDATA_ROOT + "/4D5307F4_00000001": []}            # no art: must not be read
+        reads = []
+        read = lambda ftp, path: reads.append(path) or info
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b"PNG"
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(k.netiso_console, "list_dir", lambda ftp, path: tree.get(path, [])), \
+                mock.patch.object(k.netiso_console, "read_file", read), \
+                mock.patch("urllib.request.urlopen", return_value=response) as urlopen:
+            done = list(k.download_covers(None, [0x454109BA, 0x4D5307F4], folder))
+            again = list(k.download_covers(None, [0x454109BA], folder))
+            with open(os.path.join(folder, "454109BA.png"), "rb") as f:
+                saved = f.read()
+        self.assertEqual(done, [0x454109BA])
+        self.assertEqual(again, [])
+        self.assertEqual(saved, b"PNG")
+        self.assertEqual(reads, [k.GAMEDATA_ROOT + "/454109BA_00000025/GameCoverInfo.bin"])
+        urlopen.assert_called_once()
 
 
 class LaunchTests(unittest.TestCase):

@@ -490,48 +490,61 @@ def is_known_plugin(data):
 # ---- telling Aurora whether the PC is there
 
 MARKER_NAME = "pc_online.txt"
+SEEN_NAME = "pc_seen.txt"
 FILTER_SCRIPT = "/Game/User/Scripts/Content/Filters/NetISO.lua"
 SUBTITLE_SCRIPT = "/Game/User/Scripts/Content/Subtitles/NetISO.lua"
 
 
 def _aurora_paths(remote_root):
-    """("Hdd1:\\\\NetISO\\\\pc_online.txt", "\\\\netiso\\\\") as Lua string literals for a tiles folder."""
+    """Marker, seen file and tiles prefix ("Hdd1:\\\\NetISO\\\\pc_online.txt", ...,
+    "\\\\netiso\\\\") as Lua string literals for a tiles folder."""
     drive, _, folder = remote_root.strip("/").partition("/")
-    marker = "%s:\\%s\\%s" % (drive, folder.replace("/", "\\"), MARKER_NAME)
+    path = lambda name: "%s:\\%s\\%s" % (drive, folder.replace("/", "\\"), name)
     prefix = "\\%s\\" % folder.replace("/", "\\").lower()
     lua = lambda text: text.replace("\\", "\\\\").replace('"', '\\"')
-    return lua(marker), lua(prefix), len(prefix)
+    return lua(path(MARKER_NAME)), lua(path(SEEN_NAME)), lua(prefix), len(prefix)
 
 
 def aurora_scripts(remote_root):
     """Lua for Aurora's game list: a subtitle showing where a game plays from, and a
     filter hiding the PC's games while NetISO Manager is closed.
 
-    The PC is taken as "there" while the marker file exists: the app writes it
-    while it runs and deletes it when it closes. After a crash or a power cut
-    the marker stays, the games stay visible, and the launcher's "PC not
-    reachable" message remains the last safety net. If Aurora does not give
-    these scripts file access, they fall back to showing every game.
+    Aurora's scripts have no clock, so the marker is used up instead of timed out:
+    the filter, when Aurora loads it, deletes the marker and keeps the answer in the
+    seen file for this Aurora session. The app writes the marker again every few
+    seconds while it serves games. After a crash, a power cut or a PC closed while
+    the console was off, nobody writes it again: the next Aurora start hides the
+    PC games (checked on the console, 23 October 2026).
     """
-    marker, prefix, length = _aurora_paths(remote_root)
+    marker, seen, prefix, length = _aurora_paths(remote_root)
     common = (
         '-- Written by NetISO Manager. Safe to delete: NetISO Manager writes it again.\n'
         'local function NetIsoGame(Content)\n'
         '\treturn string.sub(string.lower(Content.Directory or ""), 1, %d) == "%s"\n'
-        'end\n'
+        'end\n' % (length, prefix))
+    subtitle = common + (
         'local function PcOnline()\n'
         '\tlocal ok, online = pcall(FileSystem.FileExists, "%s")\n'
         '\treturn (not ok) or online\n'
-        'end\n' % (length, prefix, marker))
-    subtitle = common + (
+        'end\n' % seen) + (
         'GameListSubtitles["NetISO"] = function(Content)\n'
         '\tif not NetIsoGame(Content) then return "On the console" end\n'
         '\tif PcOnline() then return "Played from the PC" end\n'
         '\treturn "PC off: start NetISO Manager"\n'
         'end\n')
     filter_ = common + (
+        '-- Runs once, when Aurora loads the script: uses up the marker the app keeps writing.\n'
+        'local okExists, pcOnline = pcall(FileSystem.FileExists, "%s")\n'
+        'if not okExists then\n'
+        '\tpcOnline = true\n'
+        'elseif pcOnline then\n'
+        '\tpcall(FileSystem.DeleteFile, "%s")\n'
+        '\tpcall(FileSystem.WriteFile, "%s", "1")\n'
+        'else\n'
+        '\tpcall(FileSystem.DeleteFile, "%s")\n'
+        'end\n' % (marker, marker, seen, seen)) + (
         'GameListFilterCategories.User["%s"] = function(Content)\n'
-        '\treturn (not NetIsoGame(Content)) or PcOnline()\n'
+        '\treturn (not NetIsoGame(Content)) or pcOnline\n'
         'end\n'
         '-- Hides the discs that are not a game: installation discs and voice or texture\n'
         '-- packs (often the generic Title ID FFED2000: the Resident Evil 6 voice pack shows\n'
@@ -548,6 +561,9 @@ def aurora_scripts(remote_root):
         '\tend\n'
         '\treturn true\n'
         'end\n' % (FILTER_NAME, DISC_FILTER_NAME))
+    # A view saved with an old name loses its filter and Aurora falls back to "Show All".
+    filter_ += "".join('GameListFilterCategories.User["%s"] = GameListFilterCategories.User["%s"]\n'
+                       % (old, DISC_FILTER_NAME) for old in OLD_DISC_FILTER_NAMES)
     return subtitle.encode("ascii"), filter_.encode("ascii")
 
 
@@ -618,8 +634,10 @@ def install_aurora_scripts(ftp, remote_root):
 
 
 def set_pc_online(settings, online):
-    """Writes or removes the marker the Aurora scripts look for. Raises ConsoleError when
-    the console cannot be reached."""
+    """Writes or removes the marker the Aurora scripts look for. Returns True when
+    Aurora's list does not match yet (it must start again): online and Aurora started
+    without the PC, or offline and Aurora still shows the PC games. Raises ConsoleError
+    when the console cannot be reached."""
     remote_root = "/" + settings["remote_root"].strip("/")
     tiles_scan_path(remote_root)
     try:
@@ -627,14 +645,18 @@ def set_pc_online(settings, online):
     except (OSError, ftplib.Error) as error:
         raise ConsoleError(tr("ftp_error", error=error))
     try:
-        path = remote_root + "/" + MARKER_NAME
+        marker, seen = remote_root + "/" + MARKER_NAME, remote_root + "/" + SEEN_NAME
+        # A listing, not a read: after a read of a missing file, Aurora's FTP hangs the next read.
+        shown = (SEEN_NAME, False) in list_dir(ftp, remote_root)
         if online:
-            write_file(ftp, path, b"NetISO Manager is running on the PC.\r\n")
-        else:
+            write_file(ftp, marker, b"NetISO Manager is running on the PC.\r\n")
+            return not shown
+        for path in (marker, seen):
             try:
                 ftp.delete(path)
             except ftplib.error_perm:
                 pass  # already gone
+        return shown
     except (OSError, ftplib.Error) as error:
         raise ConsoleError(tr("ftp_error", error=error))
     finally:

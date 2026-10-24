@@ -28,6 +28,7 @@ import sqlite3
 import struct
 import tempfile
 import urllib.parse
+import urllib.request
 import zlib
 
 import netiso_console
@@ -303,17 +304,43 @@ def cover_urls(cover_info):
     return [(e["front"], e.get("thumbnail") or e["front"]) for e in entries]
 
 
-def read_cover_urls(ftp, title_id):
-    """cover_urls() for a game, read from Aurora's game data on the console."""
-    prefix = "%08X_" % title_id
+def download_covers(ftp, title_ids, folder, timeout=20):
+    """Front covers of the games Aurora found art for, saved as folder/<TITLEID>.png.
+
+    Aurora keeps the XboxUnity addresses in its game data (GameCoverInfo.bin); the
+    picture itself comes from XboxUnity. Yields each title ID once its file is there.
+    Games already saved or without art are skipped; stops when XboxUnity is out of reach.
+    """
+    folders = {}
     for name, is_dir in netiso_console.list_dir(ftp, GAMEDATA_ROOT):
-        if is_dir and name.upper().startswith(prefix):
-            data = netiso_console.read_file(ftp, "%s/%s/GameCoverInfo.bin" % (GAMEDATA_ROOT, name))
-            if data:
-                urls = cover_urls(data)
-                if urls:
-                    return urls
-    return []
+        if is_dir:
+            folders.setdefault(name[:8].upper(), []).append(name)
+    os.makedirs(folder, exist_ok=True)
+    for title_id in title_ids:
+        key = "%08X" % title_id
+        path = os.path.join(folder, key + ".png")
+        if os.path.exists(path):
+            continue
+        for name in folders.get(key, []):
+            remote = "%s/%s" % (GAMEDATA_ROOT, name)
+            # A listing first: after a read of a missing file, Aurora's FTP hangs the next read.
+            if ("GameCoverInfo.bin", False) not in netiso_console.list_dir(ftp, remote):
+                continue
+            urls = cover_urls(netiso_console.read_file(ftp, remote + "/GameCoverInfo.bin") or b"")
+            if not urls:
+                continue
+            try:
+                # XboxUnity answers 403 to Python's default User-Agent.
+                request = urllib.request.Request(urls[0][0], headers={"User-Agent": "NetISO Manager"})
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    data = response.read()
+            except OSError:
+                return
+            with open(path + ".part", "wb") as f:
+                f.write(data)
+            os.replace(path + ".part", path)
+            yield title_id
+            break
 
 
 # ---- launching a title on the console from the PC

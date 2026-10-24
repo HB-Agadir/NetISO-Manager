@@ -41,7 +41,7 @@ Chaque ISO du PC apparait dans Aurora comme un jeu installe, avec sa pochette et
 
 - Une Xbox 360 RGH ou JTAG avec DashLaunch et Aurora 0.7b.
 - Le plugin `NetISO.xex` 1.0 de cOz. Il est fourni avec NetISO Manager, sans modification, et installe par le bouton de configuration.
-- Un PC Windows 64 bits sur le meme reseau que la console. L'installateur `NetISOManager-x64.msi` des releases contient tout, guide d'utilisation compris; pour lancer depuis les sources il faut Python 3 (Tkinter inclus).
+- Un PC Windows 64 bits sur le meme reseau que la console. L'installateur `NetISOManager-x64.msi` des releases contient tout, guide d'utilisation compris; pour lancer depuis les sources il faut Python 3 et PySide6 (`pip install PySide6-Essentials`).
 - Vos propres ISO ou dossiers de jeu, issus de jeux que vous possedez.
 
 ## Installation sur la console
@@ -100,11 +100,7 @@ Le guide d'utilisation est dans `docs/` (francais et anglais).
 ## Tests
 
 ```
-python app/tests/test_core.py
-python app/tests/test_app.py
-python app/tests/test_cleanup.py
-python app/tests/test_folders.py
-python app/tests/test_nova.py
+python -m unittest discover -s app/tests
 ```
 
 ## Soutenir le projet

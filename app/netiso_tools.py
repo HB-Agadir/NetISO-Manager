@@ -8,6 +8,7 @@ shows the results.
 import concurrent.futures
 import ctypes
 import ftplib
+import hashlib
 import ipaddress
 import json
 import os
@@ -15,6 +16,7 @@ import platform
 import re
 import socket
 import subprocess
+import sys
 import urllib.request
 
 import netiso_console
@@ -22,7 +24,7 @@ import netiso_network
 import netiso_nova
 from netiso_i18n import tr
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "2.0.0"
 RELEASES_API = "https://api.github.com/repos/HB-Agadir/NetISO-Manager/releases/latest"
 RELEASES_PAGE = "https://github.com/HB-Agadir/NetISO-Manager/releases/latest"
 NEW_ISSUE = "https://github.com/HB-Agadir/NetISO-Manager/issues/new"
@@ -58,8 +60,8 @@ def version_tuple(text):
     return tuple(int(part) for part in match.group(1).split(".")) if match else ()
 
 
-def newer_release(current=APP_VERSION, timeout=10):
-    """The tag of the latest published release when it is newer than current, else None.
+def _latest_release(current, timeout):
+    """GitHub's description of the latest release when it is newer than current, else None.
 
     Only reads GitHub's public release information; nothing is sent about the user.
     """
@@ -67,11 +69,60 @@ def newer_release(current=APP_VERSION, timeout=10):
         "Accept": "application/vnd.github+json", "User-Agent": "NetISO-Manager"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            tag = json.loads(response.read()).get("tag_name", "")
+            release = json.loads(response.read())
     except (OSError, ValueError):
         return None
-    latest = version_tuple(tag)
-    return tag if latest and latest > version_tuple(current) else None
+    latest = version_tuple(release.get("tag_name", ""))
+    return release if latest and latest > version_tuple(current) else None
+
+
+def newer_release(current=APP_VERSION, timeout=10):
+    """The tag of the latest published release when it is newer than current, else None."""
+    release = _latest_release(current, timeout)
+    return release["tag_name"] if release else None
+
+
+def newer_installer(current=APP_VERSION, timeout=10):
+    """(tag, address, sha256 or "") of the newer release's x64 installer, else None."""
+    release = _latest_release(current, timeout)
+    if not release:
+        return None
+    for asset in release.get("assets", []):
+        if asset.get("name", "").lower().endswith("-x64.msi"):
+            digest = asset.get("digest") or ""
+            return (release["tag_name"], asset["browser_download_url"],
+                    digest[7:].lower() if digest.startswith("sha256:") else "")
+    return None
+
+
+def installed_copy():
+    """True when this program runs from the installer's folder (Program Files), where the
+    new MSI can replace it; a portable copy or the sources are updated by hand."""
+    folder = os.environ.get("ProgramFiles", "").lower()
+    return bool(getattr(sys, "frozen", False) and folder and sys.executable.lower().startswith(folder))
+
+
+def download_installer(url, sha256, folder, timeout=60):
+    """Downloads the installer into folder and returns its path. Checks the SHA-256 GitHub
+    publishes for it, when there is one. Raises OSError or ValueError."""
+    path = os.path.join(folder, url.rsplit("/", 1)[1])
+    request = urllib.request.Request(url, headers={"User-Agent": "NetISO-Manager"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = response.read()
+    if sha256 and hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError("installer checksum mismatch")
+    os.makedirs(folder, exist_ok=True)
+    with open(path + ".part", "wb") as f:
+        f.write(data)
+    os.replace(path + ".part", path)
+    return path
+
+
+def run_installer(path):
+    """Starts Windows Installer on the new version with a progress bar and no questions
+    (Windows still asks for the administrator's approval). The caller quits right after
+    so its files can be replaced; the installer removes the old version itself."""
+    subprocess.Popen(["msiexec", "/i", path, "/passive"], close_fds=True)
 
 
 # ---- finding the console

@@ -1,3 +1,5 @@
+import ftplib
+import hashlib
 import io
 import json
 import os
@@ -23,6 +25,30 @@ class VersionTests(unittest.TestCase):
         body.__enter__ = lambda: body
         body.__exit__ = lambda *a: None
         return mock.patch("urllib.request.urlopen", return_value=body)
+
+    def test_newer_installer_and_its_checked_download(self):
+        release = {"tag_name": "v2.1.0", "assets": [
+            {"name": "NetISOManager-2.1.0-portable.zip", "browser_download_url": "https://x/p.zip"},
+            {"name": "NetISOManager-2.1.0-x64.msi", "browser_download_url": "https://x/NetISOManager-2.1.0-x64.msi",
+             "digest": "sha256:" + hashlib.sha256(b"MSI").hexdigest()}]}
+        body = io.BytesIO(json.dumps(release).encode())
+        body.__enter__ = lambda: body
+        body.__exit__ = lambda *a: None
+        with mock.patch("urllib.request.urlopen", return_value=body):
+            tag, url, sha = netiso_tools.newer_installer("2.0.0")
+        self.assertEqual((tag, url), ("v2.1.0", "https://x/NetISOManager-2.1.0-x64.msi"))
+        for content, ok in ((b"MSI", True), (b"tampered", False)):
+            data = io.BytesIO(content)
+            data.__enter__ = lambda d=data: d
+            data.__exit__ = lambda *a: None
+            with tempfile.TemporaryDirectory() as folder, mock.patch("urllib.request.urlopen", return_value=data):
+                if ok:
+                    path = netiso_tools.download_installer(url, sha, folder)
+                    self.assertEqual(open(path, "rb").read(), b"MSI")
+                else:
+                    with self.assertRaises(ValueError):
+                        netiso_tools.download_installer(url, sha, folder)
+                    self.assertEqual(os.listdir(folder), [])
 
     def test_only_a_newer_release_is_offered(self):
         with self.reply("v1.4.0"):
@@ -161,9 +187,52 @@ class DiscRoleTests(unittest.TestCase):
         s, f = netiso_console.aurora_scripts("/Hdd1/NetISO")
         self.assertIn(netiso_console.FILTER_NAME.encode(), f)
         self.assertIn(netiso_console.DISC_FILTER_NAME.encode(), f)
-        setup = netiso_console.setup_script()
+        for old in netiso_console.OLD_DISC_FILTER_NAMES:   # views saved with an old name keep working
+            self.assertIn(('User["%s"] = GameListFilterCategories' % old).encode(), f)
+        setup =netiso_console.setup_script()
         self.assertIn(("User.%s;AND;User.%s" % (netiso_console.FILTER_NAME,
                                                 netiso_console.DISC_FILTER_NAME)).encode(), setup)
+
+
+class MarkerTests(unittest.TestCase):
+    """Aurora uses the marker up when it starts and leaves pc_seen.txt while it shows the PC games."""
+
+    def run_marker(self, files, online):
+        class Ftp:
+            def retrbinary(self, command, write):
+                path = command.split(" ", 1)[1]
+                if path not in files:
+                    raise ftplib.error_perm("550")
+                write(files[path])
+
+            def storbinary(self, command, data):
+                files[command.split(" ", 1)[1]] = data.read()
+
+            def delete(self, path):
+                if files.pop(path, None) is None:
+                    raise ftplib.error_perm("550")
+
+            def quit(self):
+                pass
+
+        listing = lambda ftp, folder: [(path.rsplit("/", 1)[1], False) for path in files if path.startswith(folder + "/")]
+        settings = {"remote_root": "/Hdd1/NetISO", "console_ip": "192.0.2.10", "ftp_user": "", "ftp_password": ""}
+        with mock.patch.object(netiso_console, "connect", return_value=Ftp()), \
+                mock.patch.object(netiso_console, "list_dir", listing):
+            return netiso_console.set_pc_online(settings, online)
+
+    def test_online_asks_for_a_restart_only_when_aurora_started_without_the_pc(self):
+        files = {}
+        self.assertTrue(self.run_marker(files, True))
+        self.assertIn("/Hdd1/NetISO/pc_online.txt", files)
+        files["/Hdd1/NetISO/pc_seen.txt"] = b"1"
+        self.assertFalse(self.run_marker(files, True))
+
+    def test_offline_clears_both_files_and_asks_for_a_restart_when_games_were_shown(self):
+        files = {"/Hdd1/NetISO/pc_online.txt": b"x", "/Hdd1/NetISO/pc_seen.txt": b"1"}
+        self.assertTrue(self.run_marker(files, False))
+        self.assertEqual(files, {})
+        self.assertFalse(self.run_marker(files, False))
 
 
 class VersionNumberTests(unittest.TestCase):

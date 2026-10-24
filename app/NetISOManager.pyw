@@ -38,6 +38,8 @@ DOCS_DIRS = (os.path.join(APP_DIR, "docs"), os.path.join(APP_DIR, "..", "docs"))
 WATCH_INTERVAL_MS = 15000
 STATUS_INTERVAL_MS = 1000
 ADDRESS_CHECK_MS = 5 * 60 * 1000          # how often the PC address on the console is checked
+MARKER_INTERVAL_MS = 8000                 # Aurora uses the marker up at each start
+REFRESH_PAUSE_S = 180
 PROMPT_NAMES_MAX = 8
 DEFAULTS = {
     "language": "en",
@@ -236,8 +238,11 @@ class App(tk.Tk):
             ("update", netiso_tools.newer_release())), daemon=True).start()
         self.checked_ip = None
         self.public_warned = False
-        self.marker_written = False      # the "PC is there" file on the console, for Aurora's scripts
+        self.marker_written = False
+        self.marker_busy = False
+        self.last_refresh = 0.0      # the "PC is there" file on the console, for Aurora's scripts
         self.after(3000, self._check_address)
+        self.after(MARKER_INTERVAL_MS, self._keep_marker)
         if minimized:
             self.iconify()
         elif not self.settings["welcome_shown"]:
@@ -779,8 +784,6 @@ class App(tk.Tk):
             return
         threading.Thread(target=lambda: self.events.put(
             ("network", netiso_network.network_category(pc_ip))), daemon=True).start()
-        if self.server.running and not self.marker_written and not self.busy:
-            self._set_marker(True)
         if pc_ip == self.checked_ip or self.busy:
             return
         settings = dict(self._collect_settings())
@@ -795,6 +798,12 @@ class App(tk.Tk):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _keep_marker(self):
+        """Aurora uses the marker up each time it starts: written again every few seconds."""
+        self.after(MARKER_INTERVAL_MS, self._keep_marker)
+        if self.server.running and not self.busy and not self.marker_busy:
+            self._set_marker(True)
+
     def _set_marker(self, online, wait=0.0):
         """Writes (online) or removes the file that tells Aurora's NetISO subtitle and
         filter that the PC is serving games. Silent when the console is off."""
@@ -803,13 +812,20 @@ class App(tk.Tk):
             return
 
         def work():
+            self.marker_busy = True
             try:
-                netiso_console.set_pc_online(settings, online)
+                refresh = netiso_console.set_pc_online(settings, online)
                 self.marker_written = online
             except netiso_console.ConsoleError:
                 return
+            finally:
+                self.marker_busy = False
+            # At most one restart every few minutes while online: no loop if the scripts are missing.
+            if not refresh or (online and time.time() - self.last_refresh < REFRESH_PAUSE_S):
+                return
             if settings.get("refresh_aurora", True) and netiso_content.restart_aurora_if_idle(
                     settings["console_ip"], settings["http_user"], settings["http_password"]):
+                self.last_refresh = time.time()
                 self.events.put(("log", tr("aurora_refreshed")))
 
         worker = threading.Thread(target=work, daemon=True)

@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.0.0
+
+Everything below is new since 1.3.0. It was tested on a real console (RGH, Aurora 0.7b.2).
+
+### A new window
+
+- **Three columns:** your PC folders, the games found, and the console with Aurora. The journal is at the bottom.
+- **List or tiles:** the games show as a table or as a grid of covers, your choice, remembered between launches.
+- **Real covers.** The app reads the cover addresses Aurora already keeps for each game and downloads the front covers from XboxUnity, once per game (`%APPDATA%\NetISOManager\covers`). It needs the console on and the game scanned by Aurora at least once.
+- **Choose your own cover:** right-click a tile, "Choose a cover...", and pick any picture on the PC. A full box scan (back, spine and front) keeps its front. "Use Aurora's cover again" undoes it.
+- **PC, NetISO, Xbox 360 at a glance:** the console panel shows the path of your games, with data running along it while the server is on.
+- New look: brushed metal, green light, Lucide line icons (ISC licence), a new logo. French, English and Arabic as before.
+- Logins and console folders now have their own windows.
+- With no console address saved (first launch), the app looks for the console by itself.
+- The version number shows under the title.
+
+### Automatic updates
+
+- At launch, an installed copy checks GitHub for a newer release, downloads its installer in the background, checks it against the SHA-256 GitHub publishes, then asks before installing. The update installs with a progress bar only (Windows asks for the administrator's approval); open the app again from the Start menu afterwards.
+- Never during a game: while the console reads from the PC, the question waits.
+- A portable copy or the sources still get a link to the download page.
+- Starts with 2.0.0: version 1.3.0 will only point to the download page.
+
+### PC games hidden for good when the PC is off
+
+- **Fixed: every tile visible with the app closed.** The file that tells Aurora the PC is there stayed on the console when the app could not delete it (console already off, PC shut down, crash). It is now used up: Aurora deletes it each time it starts, and the app writes it again every few seconds while its server runs. With the PC gone, the next Aurora start hides its games.
+- **Fixed: "Available games" falling back to "Show All".** A view saved with an older filter name lost its filter. Old names keep working now. If your Aurora opens on "Show All", run "NetISO Setup" once more.
+
+### Install data left in game folders
+
+- After a sync, the app lists game folders holding data the console never installed (Battlefield 4's HD content, without which the game waits on its loading screen; GTA V's install parts) and offers to copy them to the console. Required items are ticked; DLC and language packs are not. The destination comes from each package's own header, and every copy is CRC32-checked.
+
+### Other changes
+
+- Setup test window: "Report on GitHub" opens a new issue holding the diagnostic report, for you to read and send.
+- Start menu: "Uninstall NetISO Manager".
+- Running from source needs PySide6 (`pip install PySide6-Essentials`). The installer is about 28 MB, against 12 MB before: it now carries the Qt toolkit.
+
+### Known limits
+
+- If the PC disappears while Aurora is on screen, its tiles stay until Aurora's next start. The console's "PC not reachable" message remains the safety net.
+- Covers download only for games Aurora has scanned.
+
 ## 1.3.0
 
 Everything below is new since 1.2.0. It was tested on a real console (RGH, Aurora 0.7b.2).
