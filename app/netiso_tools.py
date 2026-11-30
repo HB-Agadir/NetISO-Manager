@@ -24,7 +24,7 @@ import netiso_network
 import netiso_nova
 from netiso_i18n import tr
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 RELEASES_API = "https://api.github.com/repos/HB-Agadir/NetISO-Manager/releases/latest"
 RELEASES_PAGE = "https://github.com/HB-Agadir/NetISO-Manager/releases/latest"
 NEW_ISSUE = "https://github.com/HB-Agadir/NetISO-Manager/issues/new"

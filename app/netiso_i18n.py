@@ -582,6 +582,12 @@ _TEXTS = {
         "console, then run the installation again.",
         "تنبيه: {path} ليس نسخة NetISO.xex 1.0 المرفقة مع NetISO Manager. ستعمل الألعاب، لكن زر "
         "Guide والتحميل السريع قد لا يعملان. احذف هذا الملف من الجهاز ثم أعد التثبيت."),
+    "capture_no_slot": ("Pas de place libre dans launch.ini pour NetIsoCapture.xex : capture, vue et son en direct, "
+                        "clips indisponibles. Libérez un emplacement plugin puis relancez l'installation.",
+                        "No free slot in launch.ini for NetIsoCapture.xex: screenshot, live view, live sound and clips "
+                        "will not work. Free a plugin slot, then run the setup again.",
+                        "لا مكان فارغ في launch.ini لـ NetIsoCapture.xex: اللقطة والعرض والصوت المباشر والمقاطع لن تعمل. "
+                        "أفرغ مكانا للإضافة ثم أعد التثبيت."),
     "plugin_uploaded": ("Plugin envoyé : {path}", "Plugin uploaded: {path}",
                         "تم إرسال الإضافة: {path}"),
     "address_written": ("Adresse du PC {ip} écrite dans {path}", "PC address {ip} written to {path}",

@@ -23,6 +23,8 @@ XEX_HEADER_READ = 0x8000
 SCAN_DEPTH = 2
 LAUNCH_INI_PATHS = ("/Hdd1/launch.ini", "/Usb0/launch.ini", "/Usb1/launch.ini")
 DEFAULT_PLUGIN_PATH = "Hdd:\\Apps\\NetISO.xex"
+# The capture module (console_capture/, our own build): screenshot report, live view, live sound, clips.
+CAPTURE_PLUGIN_PATH = "Hdd:\\NetISO\\NetIsoCapture.xex"
 # Aurora's own folder is the FTP drive "Game" while Aurora is running.
 AURORA_CONTENT_DB = "/Game/Data/Databases/content.db"
 AURORA_SETTINGS_DB = "/Game/Data/Databases/settings.db"
@@ -531,13 +533,14 @@ def ini_to_ftp_path(ini_path):
 
 
 def plan_launch_ini(text, plugin_path=DEFAULT_PLUGIN_PATH):
-    """Finds where launch.ini loads NetISO.xex, or adds it to a free plugin slot.
+    """Finds where launch.ini loads the plugin named like plugin_path, or adds it to a free plugin slot.
 
     Returns (plugin path as written in the file, new text or None when the
     file already loads the plugin).
     """
     in_plugins = False
     free = None
+    name = "\\" + plugin_path.replace("/", "\\").rsplit("\\", 1)[-1].lower()
     lines = text.splitlines(keepends=True)
     for number, line in enumerate(lines):
         section = re.match(r"\s*\[(.+?)\]", line)
@@ -548,7 +551,7 @@ def plan_launch_ini(text, plugin_path=DEFAULT_PLUGIN_PATH):
         if not in_plugins or not slot:
             continue
         value = slot.group(2)
-        if value.replace("/", "\\").lower().endswith("\\netiso.xex"):
+        if value.replace("/", "\\").lower().endswith(name):
             return value, None
         if not value and free is None:
             free = (number, slot)
@@ -559,10 +562,10 @@ def plan_launch_ini(text, plugin_path=DEFAULT_PLUGIN_PATH):
     return plugin_path, "".join(lines)
 
 
-def bundled_plugin():
-    """Path of the NetISO.xex shipped with the app, or None."""
+def bundled_plugin(name="NetISO.xex"):
+    """Path of a plugin shipped with the app (NetISO.xex, NetIsoCapture.xex), or None."""
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(base, "plugin", "NetISO.xex")
+    path = os.path.join(base, "plugin", name)
     return path if os.path.isfile(path) else None
 
 
@@ -802,8 +805,31 @@ def fix_pc_address(settings, pc_ip, log):
             pass
 
 
+def _install_capture(ftp, ini_text, log):
+    """Uploads the shipped capture module when the console's copy differs, and gives it a plugin slot.
+    Returns launch.ini's new text, or None when unchanged. No free slot only costs the capture features."""
+    module = bundled_plugin("NetIsoCapture.xex")
+    if not module:
+        return None
+    with open(module, "rb") as f:
+        data = f.read()
+    try:
+        ini_path, new_text = plan_launch_ini(ini_text, CAPTURE_PLUGIN_PATH)
+    except ConsoleError:
+        log(tr("capture_no_slot"))
+        return None
+    path = ini_to_ftp_path(ini_path)
+    folder, filename = path.rsplit("/", 1)
+    present = {n.lower() for n, d in list_dir(ftp, folder) if not d} if new_text is None else set()
+    if filename.lower() not in present or read_file(ftp, path) != data:
+        _ensure_dir(ftp, folder)
+        write_file(ftp, path, data)
+        log(tr("plugin_uploaded", path=ini_path))
+    return new_text
+
+
 def setup_console(settings, pc_ip, plugin_file, log):
-    """Makes the console load NetISO.xex and point it at this PC.
+    """Makes the console load NetISO.xex and point it at this PC, and load the capture module.
 
     Uploads the plugin when it is missing (the copy shipped with the app, or
     plugin_file when given), writes the PC address next to it, and registers
@@ -839,6 +865,7 @@ def setup_console(settings, pc_ip, plugin_file, log):
             log(tr("plugin_other_version", path=plugin_ini_path))
         write_file(ftp, plugin_path + ".txt", pc_ip.encode("ascii"))
         log(tr("address_written", path=plugin_ini_path + ".txt", ip=pc_ip))
+        new_text = _install_capture(ftp, new_text if new_text is not None else ini.decode("latin-1"), log) or new_text
         if new_text is not None:
             write_file(ftp, ini_path + ".netiso.bak", ini)
             write_file(ftp, ini_path, new_text.encode("latin-1"))

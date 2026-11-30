@@ -400,6 +400,35 @@ class LaunchIniTests(unittest.TestCase):
         with self.assertRaises(netiso_console.ConsoleError):
             netiso_console.plan_launch_ini(ini)
 
+    def test_the_capture_module_gets_its_own_slot_next_to_netiso(self):
+        _path, text = netiso_console.plan_launch_ini(self.INI)
+        path, text = netiso_console.plan_launch_ini(text, netiso_console.CAPTURE_PLUGIN_PATH)
+        self.assertEqual(path, "Hdd:\\NetISO\\NetIsoCapture.xex")
+        self.assertIn("plugin2 = Hdd:\\Apps\\NetISO.xex\r\nplugin3 = Hdd:\\NetISO\\NetIsoCapture.xex\r\n", text)
+        self.assertEqual(netiso_console.plan_launch_ini(text, netiso_console.CAPTURE_PLUGIN_PATH)[1], None)
+        self.assertEqual(netiso_console.plan_launch_ini(text)[1], None)   # NetISO.xex is not taken for the module
+
+    def test_capture_module_is_shipped_and_uploaded_when_the_console_copy_differs(self):
+        module = netiso_console.bundled_plugin("NetIsoCapture.xex")
+        self.assertTrue(module)
+        files, logs = {"/Hdd1/NetISO/NetIsoCapture.xex": b"old build"}, []
+        saved = {name: getattr(netiso_console, name) for name in ("list_dir", "read_file", "write_file", "_ensure_dir")}
+        netiso_console.list_dir = lambda ftp, folder: [(p.rsplit("/", 1)[1], False) for p in files if p.startswith(folder + "/")]
+        netiso_console.read_file = lambda ftp, path: files.get(path)
+        netiso_console.write_file = lambda ftp, path, data: files.__setitem__(path, data)
+        netiso_console._ensure_dir = lambda ftp, folder: None
+        try:
+            ini = self.INI.replace("plugin3 =", "plugin3 = Hdd:\\NetISO\\NetIsoCapture.xex")
+            self.assertIsNone(netiso_console._install_capture(None, ini, logs.append))
+            with open(module, "rb") as f:
+                self.assertEqual(files["/Hdd1/NetISO/NetIsoCapture.xex"], f.read())
+            full = self.INI.replace("plugin2 = ", "plugin2 = Hdd:\\a.xex").replace("plugin3 =", "plugin3 = Hdd:\\b.xex")
+            self.assertIsNone(netiso_console._install_capture(None, full, logs.append))
+            self.assertIn("NetIsoCapture.xex", logs[-1])                  # no slot: said, setup goes on
+        finally:
+            for name, value in saved.items():
+                setattr(netiso_console, name, value)
+
     def test_device_names_map_to_ftp_drives(self):
         self.assertEqual(netiso_console.ini_to_ftp_path("Hdd:\\Apps\\NetISO.xex"),
                          "/Hdd1/Apps/NetISO.xex")

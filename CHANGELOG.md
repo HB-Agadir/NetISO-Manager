@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.1
+
+- **The capture module ships with the app.** "Install the plugin on the console" now also copies `NetIsoCapture.xex` to `Hdd:\NetISO` and gives it a free DashLaunch plugin slot, or says when none is left. Screenshot, live view, live sound and clips need it, and xbdm on the console. Restart the console after the setup.
+
 ## 2.1.0
 
 Everything below is new since 2.0.0. It was tested on a real console (RGH, Aurora 0.7b.2).
@@ -11,7 +15,7 @@ Everything below is new since 2.0.0. It was tested on a real console (RGH, Auror
 
 ### Console screen, sound and clips
 
-These need the NetISO capture module running on the console. It is not included in this release.
+These need the NetISO capture module running on the console (shipped from 2.1.1).
 
 - **Screenshot:** one button, fully automatic. The format comes from the console itself, nothing to choose. The picture opens in its own window, with a button to open the folder. 10-bit screens (2101010) are saved as 16-bit PNG, so no colour depth is lost; 8-bit screens as 8-bit PNG. Under Aurora the screenshot works without playing a game first.
 - **Live view** of the console screen in the console window, low resolution presets (320x180 at 15 fps by default), reconnects by itself. Aurora's own view is the fallback.
