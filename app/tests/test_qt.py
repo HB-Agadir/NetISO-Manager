@@ -41,11 +41,13 @@ class QtWindowTests(unittest.TestCase):
         self.m.netiso_iso.CHECKED_PATH = os.path.join(self.dir.name, "checked.json")
         self.m.save_settings(dict(self.m.DEFAULTS, folders=[games], autostart_server=False,
                                   welcome_shown=True, auto_detect=False, update_dismissed="v99"))
-        search = mock.patch.object(self.m.App, "_find_console")   # no network scan from the tests
-        search.start()
-        self.addCleanup(search.stop)
+        for name in ("_find_console", "_fetch_covers"):           # no network from the tests
+            patcher = mock.patch.object(self.m.App, name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.window = self.m.App()
         self.addCleanup(self.window.close)
+        self.pump(lambda: len(self.window.tiles) == 2)   # the scan writes in the folder removed after each test
 
     def pump(self, until, seconds=10):
         end = time.time() + seconds
@@ -53,6 +55,299 @@ class QtWindowTests(unittest.TestCase):
             self.qt.processEvents()
             time.sleep(0.02)
         self.assertTrue(until())
+
+    def test_record_button_follows_the_console_state(self):
+        w = self.window
+        start = self.m.tr("record_start")
+        self.assertEqual(w.record_button.text(), start)
+        w._on_recstate(("REC", "normal clip_1 3 s"))          # started with Ctrl + 2 on the console
+        self.assertTrue(w.recording)
+        self.assertEqual(w.record_button.text(), self.m.tr("record_stop"))
+        w._on_recstate(None)                                    # console unreachable: no change
+        self.assertTrue(w.recording)
+        w._on_recstate(("IDLE", "saved clip_1 45 samples 3 s (toggle)"))
+        self.assertFalse(w.recording)
+        self.assertTrue(w.clips_pending)                        # the watcher fetches the clip when Aurora answers
+        self.assertEqual(w.record_button.text(), start)
+        # the end of a clip is said under the button, with a way to fetch it at once
+        self.assertEqual(w.clip_status.text(), self.m.tr("clip_saved_notice"))
+        self.assertFalse(w.clip_status.isHidden() or w.clip_fetch.isHidden())
+        self.assertTrue(w.clip_open.isHidden())
+        w._on_clipsdone(None)
+        self.assertFalse(w.clips_pending)
+        self.assertTrue(w.clip_fetch.isHidden())
+
+    def test_a_converted_clip_is_announced_with_its_folder_button(self):
+        w = self.window
+        w._on_clipsdone([])                                    # the usual check that found nothing new: no notice
+        self.assertTrue(w.clip_status.isHidden() and w.clip_open.isHidden())
+        w._on_clipsdone([r"C:\Videos\clip_1.mp4"])
+        self.assertEqual(w.clip_status.text(), self.m.tr("clip_ready", name="clip_1.mp4"))
+        self.assertFalse(w.clip_open.isHidden())
+        w._on_clipsdone([r"C:\Videos\clip_2.avi"])          # no ffmpeg on that PC: the notice says why it is an AVI
+        self.assertIn(self.m.tr("clip_no_ffmpeg"), w.clip_status.text())
+
+    def test_a_fetch_asked_while_a_game_runs_says_why_nothing_comes(self):
+        w = self.window
+        w._on_clipswait(None)                                  # the watcher's own try: silent
+        self.assertTrue(w.clip_status.isHidden())
+        w.fetch_asked = True
+        w._on_clipswait(None)
+        self.assertEqual(w.clip_status.text(), self.m.tr("clip_wait_aurora"))
+
+    def test_live_sound_switch_needs_a_console_address(self):
+        w = self.window
+        w.console_ip.setText("")
+        with mock.patch.object(self.m, "inform") as inform:
+            w.audio_toggle.setChecked(True)
+            w._toggle_audio()
+        self.assertFalse(w.audio_toggle.isChecked())
+        self.assertIsNone(w.audio_session)
+        inform.assert_called_once()
+
+    def test_emptying_the_clips_is_refused_while_recording(self):
+        w = self.window
+        w.console_ip.setText("192.168.1.101")
+        w._set_recording(True)
+        with mock.patch.object(self.m, "inform") as inform, mock.patch.object(self.m.threading, "Thread") as thread:
+            w._purge_clips()
+        inform.assert_called_once()
+        thread.assert_not_called()
+        self.assertFalse(w.purge_busy)
+
+    def _answer_dialog(self, press):
+        """A QMessageBox stand-in: records the text, 'presses' the delete or the cancel button, optionally ticks the box."""
+        outer = self
+
+        class Box:
+            instances = []
+
+            def __init__(self, *args):
+                self.buttons = {}
+                self.checkbox = None
+                Box.instances.append(self)
+
+            def setWindowTitle(self, *a): pass
+            def setIcon(self, *a): pass
+            def setText(self, text): self.text = text
+            def setCheckBox(self, box): self.checkbox = box
+            def addButton(self, text, role):
+                self.buttons[text] = object()
+                return self.buttons[text]
+            def setDefaultButton(self, *a): pass
+            def exec(self):
+                if press == "tick":
+                    self.checkbox.setChecked(True)
+            def clickedButton(self):
+                key = outer.m.tr("purge_delete") if press in ("delete", "tick") else outer.m.tr("cancel")
+                return self.buttons[key]
+            Warning = outer.m.QMessageBox.Warning
+            DestructiveRole = outer.m.QMessageBox.DestructiveRole
+            RejectRole = outer.m.QMessageBox.RejectRole
+        return Box
+
+    def test_nothing_is_deleted_without_the_delete_click(self):
+        import netiso_purge
+        w = self.window
+        w.console_ip.setText("192.168.1.101")
+        w.purge_busy = True
+        plan = [netiso_purge.Clip("a.n360", 10_000_000, True), netiso_purge.Clip("b.n360", 20_000_000, False)]
+        Box = self._answer_dialog("cancel")
+        with mock.patch.object(self.m, "QMessageBox", Box), mock.patch.object(self.m.threading, "Thread") as thread:
+            w._on_purgeplan((plan, "FTP"))
+        thread.assert_not_called()
+        self.assertFalse(w.purge_busy)
+        text = Box.instances[0].text                           # the dialog states the count, the size and how many are not on the PC
+        self.assertIn("2 clip(s)", text)
+        self.assertIn("30 M", text)
+        self.assertIn("1 not fetched yet", text)
+
+    def test_the_delete_click_starts_the_purge_only_for_clips_already_on_the_pc_unless_ticked(self):
+        import netiso_purge
+        w = self.window
+        w.console_ip.setText("192.168.1.101")
+        plan = [netiso_purge.Clip("a.n360", 10, True), netiso_purge.Clip("b.n360", 20, False)]
+        started = []
+
+        def fake_thread(target, daemon):
+            started.append(target)
+            return mock.Mock()
+        for press, expected in (("delete", ["a.n360"]), ("tick", ["a.n360", "b.n360"])):
+            with self.subTest(press=press):
+                started.clear()
+                Box = self._answer_dialog(press)
+                chosen = []
+                real = netiso_purge.selection
+                with mock.patch.object(self.m, "QMessageBox", Box), mock.patch.object(self.m.threading, "Thread", fake_thread),                         mock.patch.object(netiso_purge, "selection", lambda c, inc=False: (chosen.append([x.name for x in real(c, inc)[0]]) or real(c, inc))):
+                    w._on_purgeplan((plan, "FTP"))
+                self.assertEqual(chosen, [expected])
+                self.assertEqual(len(started), 1)
+
+    def test_mute_only_zeroes_the_volume_and_the_choices_are_saved(self):
+        w = self.window
+        w.audio_volume.setValue(60)
+        self.assertAlmostEqual(w._audio_volume(), 0.6)
+        w.audio_mute.setChecked(True)
+        self.assertEqual(w._audio_volume(), 0.0)
+        w.audio_mute.setChecked(False)
+        w.audio_latency.setCurrentIndex(w.audio_latency.findData("normal"))
+        w.audio_autostart.setChecked(True)
+        settings = w._collect_settings()
+        self.assertEqual((settings["audio_latency"], settings["audio_autostart"], settings["audio_volume"]), ("normal", True, 60))
+        self.assertEqual(settings["audio_device"], "")     # the Windows default is stored as no name
+
+    def test_the_session_starts_by_itself_when_the_option_is_on(self):
+        w = self.window
+        w.console_ip.setText("192.168.1.101")
+        with mock.patch.object(self.m.netiso_audio, "Session") as session, mock.patch.object(self.m, "local_ip", return_value="192.168.1.100"):
+            w._autostart_audio()
+        session.assert_called_once()
+        self.assertTrue(w.audio_toggle.isChecked())
+        self.assertIsNotNone(w.audio_session)
+        w.audio_session = None   # the mock has nothing to stop
+
+    def test_the_remembered_output_is_selected_and_an_unplugged_one_means_the_default(self):
+        w = self.window
+        with mock.patch.object(self.m.netiso_player, "list_outputs", return_value=([("", 1), ("Casque USB", 2)], "Haut-parleurs")):
+            w.audio_prefs = ("Casque USB", "low")
+            w._fill_outputs()
+            self.assertEqual(w.audio_device.currentData(), "Casque USB")
+            w.audio_prefs = ("Casque débranché", "low")
+            w._fill_outputs()
+            self.assertEqual(w.audio_device.currentData(), "")
+
+    def test_the_console_view_has_a_screenshot_button_that_runs_the_full_quality_path(self):
+        w = self.window
+        with mock.patch.object(self.m.threading, "Thread"), mock.patch.object(self.m.netiso_nova, "NovaClient"):
+            view = self.m.ConsoleView(w, dict(self.m.DEFAULTS, console_ip="192.168.1.101"))
+        self.addCleanup(view.close)
+        w.view = view
+        w.console_ip.setText("192.168.1.101")
+        with mock.patch.object(self.m.threading, "Thread") as thread, mock.patch.object(self.m.netiso_capture, "capture"):
+            view.shot.click()                     # the same _capture as the main window's button
+        thread.assert_called_once()
+        self.assertFalse(view.shot.isEnabled())
+        w._on_captured(["Screenshot saved (8888, tiled): C:/x/Xbox360_1.png"])
+        self.assertTrue(view.shot.isEnabled())
+        self.assertIn("Xbox360_1.png", view.status.text())      # the file name is shown in the view
+        w.view = None
+
+    def test_a_screenshot_is_shown_on_screen_and_the_next_one_reuses_the_window(self):
+        w = self.window
+        windows = []
+        for name in ("a.png", "b.png"):
+            path = os.path.join(self.dir.name, name)
+            image = self.m.QImage(1280, 720, self.m.QImage.Format_RGB32)
+            image.fill(0)
+            self.assertTrue(image.save(path))
+            w._on_picture(path)
+            windows.append(w.shot_window)
+            self.assertTrue(w.shot_window.isVisible())
+            self.assertEqual(w.shot_path.text(), path)
+            self.assertEqual(w.shot_picture.pixmap().width(), 960)
+        self.assertIs(windows[0], windows[1])
+        w._on_picture(os.path.join(self.dir.name, "missing.png"))   # nothing to show: the window keeps the last one
+        self.assertEqual(w.shot_window.windowTitle(), "b.png")
+        w.shot_window.close()
+
+    def test_copying_packages_from_the_pc_takes_arcade_games_and_refuses_other_files(self):
+        w = self.window
+        stfs = bytearray(0x600)
+        stfs[:4] = b"LIVE"
+        stfs[0x344:0x348] = (0x000D0000).to_bytes(4, "big")
+        arcade, other = os.path.join(self.dir.name, "arcade"), os.path.join(self.dir.name, "readme")
+        for path, data in ((arcade, bytes(stfs)), (other, b"x" * 0x600)):
+            with open(path, "wb") as f:
+                f.write(data)
+        with mock.patch.object(w, "_console_settings", return_value=dict(self.m.DEFAULTS, console_ip="1.2.3.4")), \
+                mock.patch.object(self.m.QFileDialog, "getOpenFileNames", return_value=([arcade, other], "")), \
+                mock.patch.object(self.m, "inform") as inform, \
+                mock.patch.object(self.m.netiso_console, "connect") as connect, \
+                mock.patch.object(self.m.netiso_content, "install_package") as install:
+            w._copy_packages_from_pc()
+            self.pump(lambda: not w.busy)
+        inform.assert_called_once()                       # the file that is not a package
+        install.assert_called_once_with(connect.return_value, arcade)
+
+    def test_data_to_install_can_wait_behind_its_tools_button(self):
+        w = self.window
+        package = {"game": "Battlefield 4", "name": "HD content", "size": 2 ** 30}
+        w.settings["packages_prompt"] = False
+        with mock.patch.object(w, "_offer_packages") as offer:
+            w._on_packages(({}, [package]))
+            offer.assert_not_called()                     # not shown after the sending
+            w._show_packages()                            # the Tools button shows it
+            offer.assert_called_once_with({}, [package])
+        w.pending_packages = None
+        with mock.patch.object(self.m, "inform") as inform:
+            w._show_packages()
+        inform.assert_called_once()
+
+    def test_explanation_bubbles_only_on_the_first_launches(self):
+        self.assertEqual(self.window.settings["launches"], 1)
+        self.assertTrue(self.window.game_buttons[0].toolTip())
+        self.assertTrue(all(row.toolTip() for row in self.window.tool_rows))
+        self.window.close()
+        self.m.save_settings(dict(self.window.settings, launches=self.m.TIP_LAUNCHES))
+        later = self.m.App()
+        self.addCleanup(later.close)
+        self.pump(lambda: len(later.tiles) == 2)   # its scan writes in the folder removed after the test
+        self.assertEqual(later.game_buttons[0].toolTip(), "")
+        self.assertEqual(later.push_button.toolTip(), "")
+
+    def _view(self):
+        w = self.window
+        with mock.patch.object(self.m.threading, "Thread"), mock.patch.object(self.m.netiso_nova, "NovaClient"):
+            view = self.m.ConsoleView(w, dict(self.m.DEFAULTS, console_ip="192.168.1.101"))
+        self.addCleanup(view.close)
+        w.view = view
+        self.addCleanup(setattr, w, "view", None)
+        return view
+
+    def test_the_live_view_defaults_to_the_proven_preset_and_shows_what_each_costs(self):
+        view = self._view()
+        self.assertEqual(view.live_preset.currentData(), "small15")
+        keys = [view.live_preset.itemData(i) for i in range(view.live_preset.count())]
+        self.assertEqual(keys, ["small15", "small30", "normal", "high"])
+        self.assertIn("300", view.live_preset.itemData(0, self.m.Qt.ToolTipRole))        # 20 ms x 15
+        self.assertIn("600", view.live_preset.itemData(1, self.m.Qt.ToolTipRole))        # 20 ms x 30
+        self.assertIn("to be tested", view.live_preset.itemText(1))
+
+    def test_live_frames_are_painted_and_make_aurora_view_wait(self):
+        import struct
+        view = self._view()
+        view.live_button.setChecked(False)
+        pixels = struct.pack(">%dH" % (32 * 18), *([31 << 11] * (32 * 18)))
+        view.live_sink.write(self.m.netiso_view.Frame(32, 18, 7, 0, pixels))
+        view._paint_live()
+        self.assertFalse(view.picture.pixmap().isNull())
+        self.assertGreater(view.live_seen, 0)
+        view.show_capture(None, "Aurora says something", 1.0)           # ignored while live frames are fresh
+        self.assertNotIn("Aurora says something", view.status.text())
+        view.live_seen = 0.0                                              # frames stopped: the web view is shown again
+        view.show_capture(None, "Aurora says something", 1.0)
+        self.assertIn("Aurora says something", view.status.text())
+
+    def test_the_live_switch_starts_and_stops_a_session_and_down_is_reported(self):
+        view = self._view()
+        w = self.window
+        started = []
+
+        class FakeSession:
+            def stop(self):
+                started.append("stopped")
+        with mock.patch.object(self.m.netiso_view, "make_session", lambda *a, **k: started.append("started") or FakeSession()),                 mock.patch.object(self.m, "local_ip", return_value="192.168.1.100"),                 mock.patch.object(self.m.threading, "Thread", lambda target, daemon: mock.Mock(start=target)):
+            view.live_button.setChecked(True)
+            self.assertEqual(started, ["started"])
+            w._on_viewlive((view, "down", "no answer"))
+            self.assertIn("8 s", w.log.toPlainText())
+            view.live_button.setChecked(False)
+            self.assertEqual(started, ["started", "stopped"])
+
+    def test_the_preset_is_remembered(self):
+        view = self._view()
+        view.live_preset.setCurrentIndex(view.live_preset.findData("normal"))
+        self.assertEqual(self.window.settings["view_preset"], "normal")
 
     def test_lists_games_and_keeps_list_and_tiles_on_the_same_one(self):
         self.pump(lambda: len(self.window.tiles) == 2)
@@ -86,6 +381,51 @@ class QtWindowTests(unittest.TestCase):
 
     def test_launch_without_console_address_looks_for_it(self):
         self.pump(lambda: self.m.App._find_console.called, seconds=5)
+
+    def test_cover_zoom_is_kept_and_full_screen_shows_only_the_games(self):
+        self.window._set_view(1, "tiles")
+        self.window.zoom.setValue(180)
+        self.assertEqual(self.window.grid.iconSize().width(), 180)
+        self.window._toggle_focus()
+        self.assertTrue(all(w.isHidden() for w in self.window.around_games))
+        self.window._toggle_focus()
+        self.assertFalse(any(w.isHidden() for w in self.window.around_games))
+        self.window.close()
+        self.assertEqual(self.m.load_settings()["cover_width"], 180)
+
+    def test_deleting_from_the_pc_goes_to_the_recycle_bin_after_asking(self):
+        tile = self.window.tiles[0]
+        path = tile.game().path
+        with mock.patch.object(self.m, "ask", return_value=False), \
+                mock.patch.object(self.m.QFile, "moveToTrash") as trash:
+            self.window._delete_from_pc(tile)
+        trash.assert_not_called()
+        self.assertTrue(os.path.exists(path))
+        with mock.patch.object(self.m, "ask", return_value=True), \
+                mock.patch.object(self.m.QFile, "moveToTrash", return_value=(True, "")) as trash, \
+                mock.patch.object(self.window, "_scan"):
+            self.window._delete_from_pc(tile)
+        trash.assert_called_once_with(path)
+
+    def test_a_game_being_played_is_not_deleted(self):
+        tile = self.window.tiles[0]
+        with mock.patch.object(self.window.server, "status", return_value=((tile.name, 1), 0)), \
+                mock.patch.object(self.m, "inform"), mock.patch.object(self.m, "ask") as question:
+            self.window._delete_from_pc(tile)
+        question.assert_not_called()
+
+    def test_console_deletion_stops_when_nothing_is_there_or_the_answer_is_no(self):
+        tile = self.window.tiles[0]
+        settings = {}
+        with mock.patch.object(self.m, "inform"), mock.patch.object(self.m.netiso_console, "delete_from_console") as gone:
+            self.window._set_busy(True)
+            self.window._on_copies((tile, settings, None, []))
+            self.assertFalse(self.window.busy)
+            self.window._set_busy(True)
+            with mock.patch.object(self.m, "ask", return_value=False):
+                self.window._on_copies((tile, settings, "x", ["/Hdd1/Games/X"]))
+            self.assertFalse(self.window.busy)
+        gone.assert_not_called()
 
     def test_view_mode_and_switches_are_saved(self):
         self.pump(lambda: len(self.window.tiles) == 2)   # the scan must let go of the ISOs before cleanup

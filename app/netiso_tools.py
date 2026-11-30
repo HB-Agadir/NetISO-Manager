@@ -1,4 +1,4 @@
-"""Helpers of version 1.3: keeping the PC awake, update notice, finding the
+﻿"""Helpers of version 1.3: keeping the PC awake, update notice, finding the
 console, Xenia, setup test and diagnostic report.
 
 Nothing here touches the window: the app calls these from worker threads and
@@ -24,7 +24,7 @@ import netiso_network
 import netiso_nova
 from netiso_i18n import tr
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 RELEASES_API = "https://api.github.com/repos/HB-Agadir/NetISO-Manager/releases/latest"
 RELEASES_PAGE = "https://github.com/HB-Agadir/NetISO-Manager/releases/latest"
 NEW_ISSUE = "https://github.com/HB-Agadir/NetISO-Manager/issues/new"

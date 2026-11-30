@@ -6,6 +6,7 @@ import os
 import re
 import struct
 
+import netiso_god
 import netiso_xdvdfs
 from netiso_i18n import tr
 
@@ -50,11 +51,12 @@ def disc_role(path, title_id):
 
 
 class Game:
-    """One disc on the PC, as an ISO file or as a folder of extracted game files."""
+    """One disc on the PC: an ISO file, a folder of extracted game files or a Games on Demand package."""
 
     def __init__(self, path, name, title_id, media_id, disc, discs, size=None):
         self.path = path
         self.is_folder = os.path.isdir(path)
+        self.is_god = netiso_god.is_package(path)
         self.name = name  # readable game title, without region, language or disc tags
         self.title_id = title_id
         self.media_id = media_id
@@ -73,6 +75,11 @@ class Game:
             try:
                 return netiso_xdvdfs.VirtualDisc(self.path)
             except netiso_xdvdfs.DiscError as error:
+                raise IsoError(str(error))
+        if self.is_god:
+            try:
+                return netiso_god.GodDisc(self.path)
+            except netiso_god.GodError as error:
                 raise IsoError(str(error))
         source = netiso_xdvdfs.IsoFile(self.path)
         try:
@@ -222,25 +229,41 @@ def save_checked():
         pass
 
 
+def open_image(path):
+    """The disc image of an ISO or of a Games on Demand package, as an open file."""
+    if netiso_god.is_package(path):
+        try:
+            return netiso_god.ImageFile(path)
+        except netiso_god.GodError as error:
+            raise IsoError(str(error))
+    return open(path, "rb")
+
+
+def image_size(path):
+    if netiso_god.is_package(path):
+        with open_image(path) as f:
+            return f.size
+    return os.path.getsize(path)
+
+
 def check_iso(path):
     """Raises IsoError when the image is cut short: some file lies beyond its end.
 
     A partial download or an interrupted copy otherwise only shows up as a game
     that freezes or crashes on the console.
     """
-    stat = os.stat(path)
+    size, modified = image_size(path), os.stat(path).st_mtime
     key = os.path.normcase(os.path.abspath(path))
-    if _checked.get(key) == (stat.st_size, stat.st_mtime):
+    if _checked.get(key) == (size, modified):
         return
-    size = stat.st_size
-    with open(path, "rb") as f:
+    with open_image(path) as f:
         partition = find_partition(f)
         end = 0
         for _path, sector, length, is_dir in walk_iso(f, partition):
             end = max(end, partition + sector * SECTOR + length)
     if end > size:
         raise IsoError(tr("iso_truncated"))
-    _checked[key] = (stat.st_size, stat.st_mtime)
+    _checked[key] = (size, modified)
 
 
 def extract_iso(iso_path, destination, progress=None, chunk=4 * 1024 * 1024):
@@ -249,7 +272,7 @@ def extract_iso(iso_path, destination, progress=None, chunk=4 * 1024 * 1024):
     progress(done_bytes, total_bytes) is called as data is written. Returns the
     number of files written.
     """
-    with open(iso_path, "rb") as f:
+    with open_image(iso_path) as f:
         partition = find_partition(f)
         entries = list(walk_iso(f, partition))
         total = sum(length for _p, _s, length, is_dir in entries if not is_dir)
@@ -290,7 +313,7 @@ def xex_execution_info_offset(header):
 
 def read_iso_ids(path):
     """Returns (title_id, media_id, disc, discs) read from default.xex inside the ISO."""
-    with open(path, "rb") as f:
+    with open_image(path) as f:
         partition = find_partition(f)
         sector, size = find_root_file(f, partition, "default.xex")
         f.seek(partition + sector * SECTOR)
@@ -352,7 +375,10 @@ def clean_title(iso_path):
     kept: they tell apart discs that are separate entries in Aurora.
     """
     stem = os.path.basename(iso_path.rstrip("\\/"))
-    if not os.path.isdir(iso_path):
+    if netiso_god.is_package(iso_path):
+        # the file name is a hash: the header's name, else the Title ID folder above 00007000
+        stem = netiso_god.title(iso_path) or os.path.basename(os.path.dirname(os.path.dirname(iso_path))) or stem
+    elif not os.path.isdir(iso_path):
         stem = os.path.splitext(stem)[0]
     kept = lambda match: match.group(0) if DISC_TAG.fullmatch(match.group(0)) else " "
     title = re.sub(r"\s*(\([^)]*\)|\[[^\]]*\])", kept, stem)
@@ -508,11 +534,18 @@ def find_isos(folders, recursive):
         for name in names:
             path = os.path.join(folder, name)
             if os.path.isdir(path):
+                if name.lower().endswith(".data") and netiso_god.is_package(path[:-5]):
+                    continue   # the data of a package, found through its header file
                 if _game_xex(path):
                     found.append(path)
                 elif deeper:
                     look(path, True)
-            elif name.lower().endswith(".iso"):
+                else:
+                    # a Title ID folder as the console lays it out (<TitleID>/00007000/<package>), searched even when not recursive
+                    for kind in ("00007000", "00004000"):
+                        if os.path.isdir(os.path.join(path, kind)):
+                            look(os.path.join(path, kind), False)
+            elif name.lower().endswith(".iso") or netiso_god.is_package(path):
                 found.append(path)
 
     for folder in folders:
@@ -543,7 +576,10 @@ def snapshot(folders, recursive):
     result = {}
     for path in find_isos(folders, recursive):
         try:
-            result[path] = folder_size(path) if os.path.isdir(path) else os.path.getsize(path)
+            if netiso_god.is_package(path):
+                result[path] = folder_size(path + ".data")   # a copy in progress grows there, not in the header file
+            else:
+                result[path] = folder_size(path) if os.path.isdir(path) else os.path.getsize(path)
         except OSError:
             pass
     return result
@@ -572,8 +608,13 @@ def scan(folders, recursive, group_discs=True):
                 size = folder_size(path)[0]
             else:
                 title_id, media_id, disc, discs = read_iso_ids(path)
-                check_iso(path)
-                size = None
+                if netiso_god.is_package(path):
+                    # completeness is checked against the package's own header when it is opened: the ISO file walk
+                    # rejects some complete repacks (a FIFA 17 one has a directory larger than its offsets can address)
+                    size = image_size(path)
+                else:
+                    check_iso(path)
+                    size = None
         except (IsoError, OSError, struct.error) as error:
             errors.append((path, str(error)))
             continue

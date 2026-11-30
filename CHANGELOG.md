@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.1.0
+
+Everything below is new since 2.0.0. It was tested on a real console (RGH, Aurora 0.7b.2).
+
+### GOD and XBLA games
+
+- **Games on Demand (GOD) stream like ISOs.** The app finds GOD packages (the header file and its `.data` folder) in your folders, also under `<TitleID>\00007000`, shows their name and cover, and serves them to NetISO as if they were a disc image. Completeness is checked against the size the package declares. "Delete from PC" also removes the `.data` folder.
+- **Copy an XBLA game or a DLC:** a new button in Tools picks package files on the PC and copies each one by FTP to the right console folder, read from the package's own header (XBLA goes to `Content\0000000000000000\<TitleID>\000D0000`).
+
+### Console screen, sound and clips
+
+These need the NetISO capture module running on the console. It is not included in this release.
+
+- **Screenshot:** one button, fully automatic. The format comes from the console itself, nothing to choose. The picture opens in its own window, with a button to open the folder. 10-bit screens (2101010) are saved as 16-bit PNG, so no colour depth is lost; 8-bit screens as 8-bit PNG. Under Aurora the screenshot works without playing a game first.
+- **Live view** of the console screen in the console window, low resolution presets (320x180 at 15 fps by default), reconnects by itself. Aurora's own view is the fallback.
+- **Live sound** from the console on the PC: on/off switch, volume, output device choice (remembered), low or normal latency, reconnects across games and restarts.
+- **Clips with sound:** recordings come back as MP4 (H.264 and AAC) when ffmpeg is on the PC, else AVI and WAV. The app says when a recording ended and when its video is ready. A button empties the console's clip folder, with confirmation, by default only clips already on the PC.
+
+### Other changes
+
+- **"Data to install" is optional:** the window after a sync has a "Don't show again" box, and a Tools button opens the list at any time.
+- **Tips on hover** for the main buttons (Switch discs, Push, server, capture, sound, tools) during the first 5 launches.
+- Running from source also needs `sounddevice` for live sound (`pip install sounddevice`).
+
 ## 2.0.0
 
 Everything below is new since 1.3.0. It was tested on a real console (RGH, Aurora 0.7b.2).

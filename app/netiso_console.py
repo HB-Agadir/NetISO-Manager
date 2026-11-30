@@ -124,11 +124,12 @@ def xex_game_key(header):
     return title_id, disc
 
 
-def installed_games(ftp, game_folders, drives, skip_root, progress=None, with_content=None):
+def installed_games(ftp, game_folders, drives, skip_root, progress=None, with_content=None, locations=None):
     """Returns the set of (title_id, disc) installed on the console.
 
     with_content, when a list, receives the game folders that hold a Content
     folder: data the disc would have installed (Battlefield 4's HD content).
+    locations, when a dict, receives {title_id: [folders holding that game]}.
 
     Looks for extracted games (a default.xex up to two levels under each game
     folder) and for Games on Demand under each drive's Content folder. Tiles
@@ -144,6 +145,8 @@ def installed_games(ftp, game_folders, drives, skip_root, progress=None, with_co
             key = xex_game_key(read_head(ftp, "%s/%s" % (folder, xex[0]), XEX_HEADER_READ))
             if key:
                 found.add(key)
+                if locations is not None:
+                    locations.setdefault(key[0], []).append(folder)
                 if progress:
                     progress("%s  %08X" % (folder, key[0]))
             if with_content is not None and any(d and n.lower() == "content" for n, d in entries):
@@ -170,9 +173,13 @@ def installed_games(ftp, game_folders, drives, skip_root, progress=None, with_co
             except ValueError:
                 continue
             types = {n for n, d in list_dir(ftp, "%s/%s" % (content, name)) if d}
-            if types.intersection(GAME_CONTENT_TYPES):
+            kept = types.intersection(GAME_CONTENT_TYPES)
+            if kept:
                 # A container does not tell its disc number from its folder name.
                 found.add((title_id, None))
+                if locations is not None:
+                    locations.setdefault(title_id, []).extend(
+                        "%s/%s/%s" % (content, name, kind) for kind in sorted(kept))
     return found
 
 
@@ -218,6 +225,82 @@ def remove_tile(ftp, remote_root, name):
         ftp.rmd(tile_dir)
     except ftplib.Error:
         pass  # the folder holds something else; leave it
+
+
+def deletable(path, game_folders):
+    """True for a folder strictly inside a folder set up for games, or a game under a
+    drive's Content folder. Never one of those folders itself, never anything else."""
+    path = "/" + path.strip("/")
+    if ".." in path.split("/"):
+        return False
+    roots = ["/" + folder.strip("/") for folder in game_folders if folder.strip("/")]
+    drives = {root.split("/")[1] for root in roots}
+    roots += ["/%s/%s" % (drive, CONTENT_ROOT) for drive in drives]
+    return any(path.lower().startswith(root.lower() + "/") for root in roots)
+
+
+def delete_tree(ftp, path):
+    """Deletes a folder of the console and everything in it. list_dir answers [] for a
+    folder it cannot read: the final RMD then fails rather than reporting a success."""
+    for name, is_dir in list_dir(ftp, path):
+        child = "%s/%s" % (path, name)
+        if is_dir:
+            delete_tree(ftp, child)
+        else:
+            ftp.delete(child)
+    ftp.cwd("/")
+    ftp.rmd(path)
+
+
+def console_copies(settings, tile):
+    """What the console holds of a game: (tile name or None, [installed folders]).
+
+    Discs under the generic Title ID (voice packs) are skipped: that ID is shared by
+    several games, so finding it says nothing about this one.
+    """
+    remote_root = "/" + settings["remote_root"].strip("/")
+    drives = sorted({f.strip("/").split("/")[0] for f in settings["console_game_folders"]
+                     if f.strip("/")} | {remote_root.strip("/").split("/")[0]})
+    ftp = connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
+    try:
+        locations = {}
+        installed_games(ftp, settings["console_game_folders"], drives, remote_root, locations=locations)
+        folders = []
+        for title_id in sorted({game.title_id for game in tile.games} - {netiso_iso.GENERIC_DISC_TITLE}):
+            folders += locations.get(title_id, [])
+        present = [name for name in existing_tiles(ftp, remote_root) if name.lower() == tile.name.lower()]
+        return (present[0] if present else None), [f for f in folders if deletable(f, settings["console_game_folders"])]
+    except (OSError, ftplib.Error) as error:
+        raise ConsoleError(tr("ftp_error", error=error))
+    finally:
+        try:
+            ftp.quit()
+        except (OSError, ftplib.Error):
+            pass
+
+
+def delete_from_console(settings, tile_name, folders, log):
+    """Removes a game's tile and installed folders, as found by console_copies."""
+    remote_root = "/" + settings["remote_root"].strip("/")
+    ftp = connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
+    try:
+        if tile_name:
+            remove_tile(ftp, remote_root, tile_name)
+            log(tr("tile_removed", name=tile_name))
+        for folder in folders:
+            if not deletable(folder, settings["console_game_folders"]):
+                raise ConsoleError(tr("delete_refused", path=folder))
+            delete_tree(ftp, folder)
+            log(folder)
+        if tile_name:
+            prepare_cleanup(ftp, remote_root, log)
+    except (OSError, ftplib.Error) as error:
+        raise ConsoleError(tr("ftp_error", error=error))
+    finally:
+        try:
+            ftp.quit()
+        except (OSError, ftplib.Error):
+            pass
 
 
 def _ensure_dir(ftp, path):

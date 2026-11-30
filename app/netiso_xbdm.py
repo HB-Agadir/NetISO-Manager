@@ -1,0 +1,174 @@
+"""Small xbdm client (TCP 730): push, read and delete a file on the console, also while a game runs.
+
+FTP is off during a game, xbdm is not. Commands used (public xbdm protocol, seen in XeCLI's own error messages):
+  sendfile name="P" length=0xN  -> "204- send binary data", then N bytes, then "200- OK"
+  getfile name="P"              -> "203- binary response follows", a 4-byte little-endian size, the bytes
+  delete name="P"               -> "200- OK"
+  dirlist name="D"              -> "202- multiline response follows", one line per entry
+                                   (name="x" sizehi=0x.. sizelo=0x.. ... and the word directory for a folder), then "."
+  drivefreespace name="D:"      -> "200- ... freebyteslo=0x.. freebyteshi=0x.." (key names tolerated, see drive_free)
+Not yet run on a console: the first real test is in the batched console test.
+"""
+
+import socket
+import struct
+
+XBDM_PORT = 730
+
+
+class XbdmError(Exception):
+    pass
+
+
+class Xbdm:
+    def __init__(self, host, timeout=6):
+        try:
+            self.sock = socket.create_connection((host, XBDM_PORT), timeout=timeout)
+        except OSError as error:
+            raise XbdmError("xbdm %s: %s" % (host, error))
+        self.buf = b""
+        try:
+            greeting = self._line()
+        except OSError as error:
+            self.close()
+            raise XbdmError("xbdm %s: %s" % (host, error))
+        if not greeting.startswith("201"):
+            self.close()
+            raise XbdmError("xbdm did not greet: %r" % greeting)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def _line(self):
+        while b"\r\n" not in self.buf:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise XbdmError("xbdm closed the connection")
+            self.buf += chunk
+        text, self.buf = self.buf.split(b"\r\n", 1)
+        return text.decode("ascii", "replace")
+
+    def _exact(self, count):
+        while len(self.buf) < count:
+            chunk = self.sock.recv(1 << 20)
+            if not chunk:
+                raise XbdmError("xbdm closed the connection")
+            self.buf += chunk
+        data, self.buf = self.buf[:count], self.buf[count:]
+        return data
+
+    def _expect(self, prefix):
+        line = self._line()
+        if not line.startswith(prefix):
+            raise XbdmError(line)
+        return line
+
+    def _send(self, command):
+        try:
+            self.sock.sendall(command.encode("ascii") + b"\r\n")
+        except OSError as error:
+            raise XbdmError(str(error))
+
+    def put_file(self, path, data):
+        self._send('sendfile name="%s" length=0x%x' % (path, len(data)))
+        self._expect("204")
+        try:
+            self.sock.sendall(data)
+        except OSError as error:
+            raise XbdmError(str(error))
+        self._expect("200")
+
+    def get_file(self, path):
+        self._send('getfile name="%s"' % path)
+        self._expect("203")
+        (size,) = struct.unpack("<I", self._exact(4))
+        return self._exact(size)
+
+    def delete(self, path):
+        self._send('delete name="%s"' % path)
+        self._expect("200")
+
+
+def _hex(line, key):
+    import re
+    found = re.search(r"%s=(0x[0-9a-fA-F]+|\d+)" % key, line)
+    return int(found.group(1), 0) if found else None
+
+
+def _xbdm_dirlist(self, path):
+    """[(name, size, is_dir)] of one folder (not recursive)."""
+    import re
+    self._send('dirlist name="%s"' % path)
+    self._expect("202")
+    entries = []
+    while True:
+        line = self._line()
+        if line == ".":
+            return entries
+        name = re.search(r'name="([^"]*)"', line)
+        if not name:
+            continue
+        size = ((_hex(line, "sizehi") or 0) << 32) | (_hex(line, "sizelo") or 0)
+        entries.append((name.group(1), size, "directory" in line[name.end():].split()))   # after the name: a file may be called "directory"
+
+
+def _xbdm_drive_free(self, drive):
+    """Free bytes of a drive, or None when xbdm does not say (never an error: it only decorates the log)."""
+    try:
+        self._send('drivefreespace name="%s"' % drive)
+        line = self._expect("200")
+    except XbdmError:
+        return None
+    for key in ("totalfreebytes", "freebytes", "freetocallerbytes"):
+        lo, hi = _hex(line, key + "lo"), _hex(line, key + "hi")
+        if lo is not None:
+            return ((hi or 0) << 32) | lo
+    return None
+
+
+def _xbdm_running(self):
+    """Full path of the title running now (xbeinfo running: 202 multiline, one line name="...")."""
+    import re
+    self._send("xbeinfo running")
+    self._expect("202")
+    name = ""
+    while True:
+        line = self._line()
+        if line == ".":
+            return name
+        found = re.search(r'name="([^"]*)"', line)
+        if found:
+            name = found.group(1)
+
+
+Xbdm.running = _xbdm_running
+Xbdm.dirlist = _xbdm_dirlist
+Xbdm.drive_free = _xbdm_drive_free
+
+
+def put_file(host, path, data, timeout=6):
+    with Xbdm(host, timeout) as xbdm:
+        xbdm.put_file(path, data)
+
+
+def running_title(host, timeout=6):
+    """The running title's path, "" when xbdm does not say."""
+    try:
+        with Xbdm(host, timeout) as xbdm:
+            return xbdm.running()
+    except (OSError, XbdmError):
+        return ""
+
+
+def get_file(host, path, timeout=6):
+    with Xbdm(host, timeout) as xbdm:
+        return xbdm.get_file(path)

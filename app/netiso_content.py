@@ -27,6 +27,7 @@ import re
 import sqlite3
 import struct
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
@@ -36,11 +37,11 @@ import netiso_nova
 from netiso_i18n import tr
 
 CONTENT_ROOT = "/Hdd1/Content/0000000000000000"
-GAMEDATA_ROOT = "/Game/Data/GameData"
+COVERS_API = "https://xboxunity.net/api/Covers/%08X"
 SYSTEM_DRIVES = {"Game", "System", "OnBoardMU", "HddX", "Flash"}
 FTP_TO_DEVICE = {"Hdd1": "\\Device\\Harddisk0\\Partition1"}
 STFS_MAGICS = (b"LIVE", b"PIRS", b"CON ")
-CONTENT_TYPES = {0x000B0000: "title_update", 0x00000002: "dlc"}
+CONTENT_TYPES = {0x000B0000: "title_update", 0x00000002: "dlc", 0x000D0000: "arcade"}
 CHUNK = 1024 * 1024
 
 
@@ -299,48 +300,51 @@ def cover_urls(cover_info):
         entries = json.loads(cover_info.decode("utf-8", "replace"))
     except ValueError:
         return []
+    if not isinstance(entries, list):
+        return []
     entries = [e for e in entries if isinstance(e, dict) and e.get("front")]
     entries.sort(key=lambda e: not e.get("official"))
     return [(e["front"], e.get("thumbnail") or e["front"]) for e in entries]
 
 
-def download_covers(ftp, title_ids, folder, timeout=20):
-    """Front covers of the games Aurora found art for, saved as folder/<TITLEID>.png.
+def fetch(url, timeout=20):
+    """The bytes at an address. XboxUnity answers 403 to Python's default User-Agent."""
+    request = urllib.request.Request(url, headers={"User-Agent": "NetISO Manager"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read()
 
-    Aurora keeps the XboxUnity addresses in its game data (GameCoverInfo.bin); the
-    picture itself comes from XboxUnity. Yields each title ID once its file is there.
-    Games already saved or without art are skipped; stops when XboxUnity is out of reach.
-    """
-    folders = {}
-    for name, is_dir in netiso_console.list_dir(ftp, GAMEDATA_ROOT):
-        if is_dir:
-            folders.setdefault(name[:8].upper(), []).append(name)
+
+def online_covers(title_id, timeout=20):
+    """cover_urls() straight from XboxUnity, the list Aurora itself saves in GameCoverInfo.bin.
+    Empty when it has none. Raises OSError when the site cannot be reached."""
+    try:
+        return cover_urls(fetch(COVERS_API % title_id, timeout))
+    except urllib.error.HTTPError:
+        return []
+
+
+def download_covers(title_ids, folder, timeout=20):
+    """Front covers of these games, saved as folder/<TITLEID>.png. Yields each title ID
+    once its file is there. Games already saved or without art are skipped; stops when
+    XboxUnity is out of reach."""
     os.makedirs(folder, exist_ok=True)
     for title_id in title_ids:
-        key = "%08X" % title_id
-        path = os.path.join(folder, key + ".png")
+        path = os.path.join(folder, "%08X.png" % title_id)
         if os.path.exists(path):
             continue
-        for name in folders.get(key, []):
-            remote = "%s/%s" % (GAMEDATA_ROOT, name)
-            # A listing first: after a read of a missing file, Aurora's FTP hangs the next read.
-            if ("GameCoverInfo.bin", False) not in netiso_console.list_dir(ftp, remote):
-                continue
-            urls = cover_urls(netiso_console.read_file(ftp, remote + "/GameCoverInfo.bin") or b"")
+        try:
+            urls = online_covers(title_id, timeout)
             if not urls:
                 continue
-            try:
-                # XboxUnity answers 403 to Python's default User-Agent.
-                request = urllib.request.Request(urls[0][0], headers={"User-Agent": "NetISO Manager"})
-                with urllib.request.urlopen(request, timeout=timeout) as response:
-                    data = response.read()
-            except OSError:
-                return
-            with open(path + ".part", "wb") as f:
-                f.write(data)
-            os.replace(path + ".part", path)
-            yield title_id
-            break
+            data = fetch(urls[0][0], timeout)
+        except urllib.error.HTTPError:
+            continue
+        except OSError:
+            return
+        with open(path + ".part", "wb") as f:
+            f.write(data)
+        os.replace(path + ".part", path)
+        yield title_id
 
 
 # ---- launching a title on the console from the PC

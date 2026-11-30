@@ -5,6 +5,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import urllib.error
 import zlib
 from unittest import mock
 
@@ -42,6 +43,13 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(info, ("title_update", 0x4156091D, 0x000B0000, "Title Update 8"))
         self.assertEqual(k.package_destination(path, info),
                          "/Hdd1/Content/0000000000000000/4156091D/000B0000/tu00000005_00000000")
+
+    def test_an_xbla_game_goes_to_its_arcade_folder(self):
+        path = self.write("58410889AABBCCDD", stfs(b"LIVE", 0x000D0000, 0x58410889, "Arcade Game"))
+        info = k.stfs_info(path)
+        self.assertEqual(info[0], "arcade")
+        self.assertEqual(k.package_destination(path, info),
+                         "/Hdd1/Content/0000000000000000/58410889/000D0000/58410889AABBCCDD")
 
     def test_dlc(self):
         path = self.write("map_pack", stfs(b"PIRS", 0x00000002, 0x415607E6, "Map Pack"))
@@ -153,28 +161,35 @@ class CoverTests(unittest.TestCase):
                                               ("http://x/front/1", "http://x/sm/1")])
         self.assertEqual(k.cover_urls(b"not json"), [])
 
-    def test_downloads_only_missing_covers_and_never_reads_a_missing_file(self):
+    def test_downloads_only_missing_covers_and_skips_games_without_art(self):
         info = json.dumps([{"front": "http://x/front/7", "official": True}]).encode()
-        tree = {k.GAMEDATA_ROOT: [("454109BA_00000025", True), ("4D5307F4_00000001", True)],
-                k.GAMEDATA_ROOT + "/454109BA_00000025": [("GameCoverInfo.bin", False)],
-                k.GAMEDATA_ROOT + "/4D5307F4_00000001": []}            # no art: must not be read
-        reads = []
-        read = lambda ftp, path: reads.append(path) or info
-        response = mock.MagicMock()
-        response.__enter__.return_value.read.return_value = b"PNG"
-        with tempfile.TemporaryDirectory() as folder, \
-                mock.patch.object(k.netiso_console, "list_dir", lambda ftp, path: tree.get(path, [])), \
-                mock.patch.object(k.netiso_console, "read_file", read), \
-                mock.patch("urllib.request.urlopen", return_value=response) as urlopen:
-            done = list(k.download_covers(None, [0x454109BA, 0x4D5307F4], folder))
-            again = list(k.download_covers(None, [0x454109BA], folder))
+        asked = []
+
+        def reply(request, timeout):
+            asked.append(request.full_url)
+            if request.full_url.endswith("/4D5307F4"):
+                raise urllib.error.HTTPError(request.full_url, 404, "none", None, None)
+            response = mock.MagicMock()
+            response.__enter__.return_value.read.return_value = b"PNG" if "front" in request.full_url else info
+            return response
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch("urllib.request.urlopen", reply):
+            done = list(k.download_covers([0x4D5307F4, 0x454109BA], folder))
+            again = list(k.download_covers([0x454109BA], folder))
             with open(os.path.join(folder, "454109BA.png"), "rb") as f:
                 saved = f.read()
         self.assertEqual(done, [0x454109BA])
         self.assertEqual(again, [])
         self.assertEqual(saved, b"PNG")
-        self.assertEqual(reads, [k.GAMEDATA_ROOT + "/454109BA_00000025/GameCoverInfo.bin"])
-        urlopen.assert_called_once()
+        self.assertEqual(len(asked), 3)          # no art, list, picture; nothing for the saved one
+
+    def test_a_site_out_of_reach_stops_quietly(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            self.assertEqual(list(k.download_covers([1, 2], folder)), [])
+
+    def test_a_cover_list_that_is_not_a_list_gives_nothing(self):
+        self.assertEqual(k.cover_urls(b"null"), [])
 
 
 class LaunchTests(unittest.TestCase):

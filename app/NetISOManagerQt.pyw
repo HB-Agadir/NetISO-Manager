@@ -7,6 +7,7 @@ design, look: HB's UI kit (netiso_qtui).
 
 import ftplib
 import json
+import multiprocessing
 import os
 import queue
 import socket
@@ -16,23 +17,30 @@ import threading
 import time
 import webbrowser
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox,
+from PySide6.QtCore import QFile, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-                               QPlainTextEdit, QPushButton, QStackedWidget, QTableWidget,
+                               QPlainTextEdit, QPushButton, QSlider, QStackedWidget, QTableWidget,
                                QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
 
+import netiso_audio
+import netiso_capture
+import netiso_clip
 import netiso_console
 import netiso_content
 import netiso_i18n
 import netiso_iso
 import netiso_network
 import netiso_nova
+import netiso_player
+import netiso_purge
 import netiso_server
 import netiso_tools
+import netiso_view
 import netiso_winstart
+import netiso_xbdm
 from netiso_i18n import tr
 from netiso_qtui import (BLUE, COVER, G, GREEN, ORANGE, RED, STYLE, Background, CoverGrid, HeaderBand, Toggle, TransferFlow, scrolled,
                          art, card, collapsible, front_cover, glyph, icon, placeholder_cover, row,
@@ -52,6 +60,8 @@ STATUS_INTERVAL_MS = 1000
 ADDRESS_CHECK_MS = 5 * 60 * 1000
 MARKER_INTERVAL_MS = 8000           # Aurora uses the marker up at each start
 REFRESH_PAUSE_S = 180
+CLIP_WATCH_MS = 5000      # recording state and clip fetch
+CLIP_FETCH_EVERY = 6      # ticks: look for new clips every 30 s even when none is expected
 PROMPT_NAMES_MAX = 8
 AWAKE_IDLE_S = 600
 # shortcut: settings defaults duplicated from NetISOManager.pyw; keep in step until the Tkinter window is removed.
@@ -61,9 +71,11 @@ DEFAULTS = {
     "remote_root": "/Hdd1/NetISO", "http_user": "xboxhttp", "http_password": "xboxhttp",
     "console_game_folders": ["/Hdd1/Games"], "autostart_server": True, "welcome_shown": False,
     "active_discs": {}, "xenia_path": "", "update_dismissed": "", "refresh_aurora": True,
-    "games_view": "list",
+    "games_view": "list", "cover_width": 120,
+    "clip_quality": "normal", "clip_audio": False, "view_preset": "small15", "audio_volume": 80, "audio_layout": "", "audio_device": "", "audio_latency": "low", "audio_autostart": False, "capture_format": "console", "packages_prompt": True, "launches": 0,
 }
 STATE_COLOURS = {"netiso": GREEN, "console": BLUE}
+TIP_LAUNCHES = 5   # explanation bubbles on hover for the first launches only, then they would be in the way
 
 
 def load_settings():
@@ -97,13 +109,70 @@ def local_ip(toward):
         probe.close()
 
 
-def ask(parent, text):
-    return QMessageBox.question(parent, "NetISO Manager", text) == QMessageBox.Yes
+def ask(parent, text, default_yes=True):
+    default = QMessageBox.Yes if default_yes else QMessageBox.No
+    return QMessageBox.question(parent, "NetISO Manager", text, defaultButton=default) == QMessageBox.Yes
+
+
+def video_folder():
+    """Where the screenshots and the converted clips go."""
+    return os.path.join(os.path.expanduser("~"), "Pictures", "NetISO Manager")
 
 
 def inform(parent, text, kind="info"):
     {"info": QMessageBox.information, "warning": QMessageBox.warning,
      "error": QMessageBox.critical}[kind](parent, "NetISO Manager", text)
+
+
+class CoverPicker(QDialog):
+    """The covers XboxUnity holds for a game, as they arrive. A double click or OK picks one."""
+
+    MAX_COVERS = 12
+
+    def __init__(self, app, tile):
+        super().__init__(app)
+        self.setWindowTitle("XboxUnity : %s" % tile.name)
+        self.resize(820, 620)
+        column = QVBoxLayout(self)
+        self.note = QLabel(tr("cover_unity_loading"), objectName="hint")
+        column.addWidget(self.note)
+        self.covers = CoverGrid(150)
+        self.covers.itemDoubleClicked.connect(lambda _item: self.accept())
+        column.addWidget(self.covers, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        column.addWidget(buttons)
+        self.images = []
+
+        def work():
+            try:
+                urls = netiso_content.online_covers(tile.title_id)[:self.MAX_COVERS]
+                for front, _thumbnail in urls:
+                    app.events.put(("cover_found", (self, netiso_content.fetch(front))))
+            except OSError:
+                urls = []
+            app.events.put(("cover_found", (self, None if urls else b"")))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def add(self, data):
+        """data: a picture, b"" when there is nothing to show, None when all have arrived."""
+        if data:
+            image = QImage.fromData(data)
+            if not image.isNull():
+                self.images.append(image)
+                self.covers.addItem(QListWidgetItem(QIcon(QPixmap.fromImage(image)), ""))
+                if self.covers.currentRow() < 0:
+                    self.covers.setCurrentRow(0)
+        elif data is None:
+            self.note.clear()
+        else:
+            self.note.setText(tr("cover_unity_none"))
+
+    def chosen(self):
+        row = self.covers.currentRow()
+        return self.images[row] if 0 <= row < len(self.images) else None
 
 
 class ConsoleView(QDialog):
@@ -125,11 +194,41 @@ class ConsoleView(QDialog):
         column.addWidget(self.picture, 1)
         self.status = QLabel(tr("view_connecting"), wordWrap=True)
         column.addWidget(self.status)
-        self.resize(680, 440)
+        self.shot = QPushButton(tr("capture_button"))      # the full-quality screenshot of the main window, saved in Pictures
+        self.shot.clicked.connect(app._capture)
+        self.host = settings["console_ip"]
+        self.live_sink = netiso_view.LatestFrame()
+        self.live_session = None
+        self.live_seen = 0.0          # when a live frame was last painted: Aurora's web view waits while they come
+        self.live_painted = None
+        self.live_shown, self.live_stamp = 0, time.time()
+        self.note = ""
+        self.live_button = QPushButton(tr("view_live"), checkable=True)
+        self.live_preset = QComboBox()
+        for key in netiso_view.PRESETS:
+            busy, megabytes = netiso_view.cost(key)
+            self.live_preset.addItem(tr("view_preset_" + key), key)
+            self.live_preset.setItemData(self.live_preset.count() - 1, tr("view_preset_cost", busy=busy, mb="%.1f" % megabytes), Qt.ToolTipRole)
+        found = self.live_preset.findData(app.settings.get("view_preset", netiso_view.DEFAULT_PRESET))
+        self.live_preset.setCurrentIndex(found if found >= 0 else 0)
+        self.live_button.toggled.connect(self._toggle_live)
+        self.live_preset.currentIndexChanged.connect(self._preset_changed)
+        live = QHBoxLayout()
+        live.addWidget(self.live_button)
+        live.addWidget(self.live_preset, 1)
+        column.addLayout(live)
+        column.addWidget(self.shot)
+        self.paint_timer = QTimer(self)
+        self.paint_timer.timeout.connect(self._paint_live)
+        self.paint_timer.start(33)
+        self.resize(680, 520)
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _loop(self):
         while self.open:
+            if time.time() - self.live_seen < 2.0:    # live frames are coming: Aurora's pictures would only fight them
+                time.sleep(0.5)
+                continue
             started = time.time()
             try:
                 bmp = self.client.capture()
@@ -144,8 +243,67 @@ class ConsoleView(QDialog):
                 self.app.events.put(("view", (self, None, tr("view_unreachable", error=error), 0)))
                 time.sleep(self.RETRY_SECONDS)
 
+    # ---- live mode: the module streams the screen over TCP; Aurora's web view stays the fallback ----
+
+    def _toggle_live(self, on):
+        if on:
+            if self.live_session:
+                return
+            host = self.host
+            if self.app.audio_session:
+                self.note = tr("view_play_pc")
+            if self.app.server.status()[0]:
+                self.app._log(tr("view_netiso_hint"))
+            try:
+                self.live_session = netiso_view.make_session(
+                    host, local_ip(host), self.live_sink, lambda kind, text: self.app.events.put(("viewlive", (self, kind, text))),
+                    lambda: self.live_preset.currentData() or netiso_view.DEFAULT_PRESET)
+            except OSError as error:
+                self.app._log(tr("view_live_failed", error=error))
+                self.live_button.blockSignals(True)
+                self.live_button.setChecked(False)
+                self.live_button.blockSignals(False)
+        else:
+            session, self.live_session = self.live_session, None
+            if session:
+                threading.Thread(target=session.stop, daemon=True).start()
+            self.note = ""
+            self.live_seen = 0.0
+
+    def _preset_changed(self, _index=None):
+        key = self.live_preset.currentData() or netiso_view.DEFAULT_PRESET
+        self.app.settings["view_preset"] = key
+        save_settings(self.app.settings)
+        if self.live_session:        # the module reads the preset when it starts: stop it and ask again
+            self._toggle_live(False)
+            self._toggle_live(True)
+
+    def _paint_live(self):
+        frame = self.live_sink.take()
+        if frame is None or frame.seq == self.live_painted or not self.open:
+            return
+        self.live_painted = frame.seq
+        image = QImage(frame.rgb565_native(), frame.width, frame.height, frame.width * 2, QImage.Format_RGB16).copy()
+        self.picture.setPixmap(QPixmap.fromImage(image).scaled(self.picture.size(), Qt.KeepAspectRatio, Qt.FastTransformation))
+        now = time.time()
+        self.live_seen = now
+        self.live_shown += 1
+        if now - self.live_stamp >= 1.0:
+            fps = self.live_shown / (now - self.live_stamp)
+            self.live_shown, self.live_stamp = 0, now
+            text = tr("view_live_status", fps="%.0f" % fps, size="%dx%d" % (frame.width, frame.height))
+            self.status.setText((self.note + "  " if self.note else "") + text)
+
+    def live_event(self, kind, text):
+        if kind == "down":
+            self.app._log(tr("view_live_down", reason=text))
+        elif kind == "recovered":
+            self.app._log(tr("view_live_recovered"))
+        elif kind == "connected":
+            self.app._log(tr("view_live_connected", host=text))
+
     def show_capture(self, image, info, seconds):
-        if not self.open:
+        if not self.open or time.time() - self.live_seen < 2.0:
             return
         if image is None:
             self.status.setText(info)
@@ -160,6 +318,8 @@ class ConsoleView(QDialog):
 
     def done(self, result):
         self.open = False
+        self.paint_timer.stop()
+        self._toggle_live(False)
         self.app.view = None
         super().done(result)
 
@@ -254,6 +414,8 @@ class App(QMainWindow):
         self.prompt_next_scan = False
         self.last_bytes = 0
         self.view = None
+        self.shot_window = None
+        self.pending_packages = None   # (settings, packages) found at the last sending of the tiles
         self.checks_window = None
         self.last_checks = []
         self.awake = False
@@ -266,6 +428,10 @@ class App(QMainWindow):
         self.covers_busy = False
         self.log_history = []
         self._build()
+        self.settings["launches"] = self.settings.get("launches", 0) + 1
+        save_settings(self.settings)
+        if self.settings["launches"] <= TIP_LAUNCHES:
+            self._add_tips()
         self._timer(100, self._drain_events, repeat=True)
         self._timer(WATCH_INTERVAL_MS, self._watch, repeat=True)
         self._timer(STATUS_INTERVAL_MS, self._show_playing, repeat=True)
@@ -284,6 +450,17 @@ class App(QMainWindow):
         elif not self.settings["welcome_shown"]:
             QTimer.singleShot(800, self._welcome)
 
+    def _add_tips(self):
+        targets = [(self.game_buttons[0], "tip_next_disc"), (self.game_buttons[1], "tip_xenia"),
+                   (self.push_button, "tip_sync"), (self.server_toggle, "tip_server"), (self.find_button, "tip_find"),
+                   (self.recursive, "tip_subfolders"), (self.auto_detect, "tip_autodetect"),
+                   (self.group_discs, "tip_group_discs"), (self.fast_read, "tip_fast_read"),
+                   (self.capture_button, "tip_capture"),
+                   (self.record_button, "tip_record"), (self.audio_toggle, "tip_audio")]
+        targets += zip(self.tool_rows, ("tip_test", "tip_setup", "tip_view", "tip_xbla", "tip_packages"))
+        for widget, key in targets:
+            widget.setToolTip(tr(key))
+
     def _timer(self, ms, action, repeat=False):
         timer = QTimer(self, interval=ms, singleShot=not repeat)
         timer.timeout.connect(action)
@@ -297,18 +474,23 @@ class App(QMainWindow):
         root = QVBoxLayout(body)
         root.setContentsMargins(0, 0, 0, 10)
         root.setSpacing(12)
-        root.addWidget(self._header())
+        header = self._header()
+        root.addWidget(header)
         columns = QHBoxLayout()
         columns.setContentsMargins(12, 0, 12, 0)
         columns.setSpacing(14)
-        columns.addWidget(self._sources(), 25)
-        columns.addWidget(self._games(), 47)
-        columns.addWidget(self._console(), 28)
+        sources, games, console = self._sources(), self._games(), self._console()
+        columns.addWidget(sources, 25)
+        columns.addWidget(games, 47)
+        columns.addWidget(console, 28)
         root.addLayout(columns, 1)
         journal = QHBoxLayout()
         journal.setContentsMargins(12, 0, 12, 0)
-        journal.addWidget(self._journal())
+        log = self._journal()
+        journal.addWidget(log)
         root.addLayout(journal)
+        self.around_games = (header, sources, console, log)   # hidden in full screen
+        self.focused = False
         self.setCentralWidget(body)
         for line in self.log_history:
             self._show_log_line(line)
@@ -397,7 +579,23 @@ class App(QMainWindow):
             button.setIcon(icon(name))
             button.clicked.connect(lambda _on, i=index, m=mode: self._set_view(i, m))
             counts.addWidget(button)
+        self.zoom = QSlider(Qt.Horizontal, minimum=CoverGrid.MIN_WIDTH, maximum=CoverGrid.MAX_WIDTH,
+                            value=self.settings["cover_width"], toolTip=tr("qt_cover_size"))
+        self.zoom.setFixedWidth(130)
+        self.zoom.valueChanged.connect(self._zoom_covers)
+        self.zoom_icon = glyph(G["zoom"], "chevron")
+        self.zoom_icon.setToolTip(tr("qt_cover_size"))
+        counts.insertWidget(1, self.zoom_icon)
+        counts.insertWidget(2, self.zoom)
+        self.focus_button = QPushButton(objectName="view", toolTip=tr("qt_focus"))
+        self.focus_button.setIcon(icon(G["fullscreen"]))
+        self.focus_button.clicked.connect(self._toggle_focus)
+        counts.addWidget(self.focus_button)
         column.addLayout(counts)
+        if not hasattr(self, "shortcuts"):   # the window is rebuilt when the language changes
+            self.shortcuts = [QShortcut(QKeySequence("F11"), self, activated=self._toggle_focus),
+                              QShortcut(QKeySequence("Escape"), self,
+                                        activated=lambda: self.focused and self._toggle_focus())]
 
         keys = ("col_game", "col_disc", "col_size", "col_title", "col_folder", "col_state")
         self.table = QTableWidget(0, len(keys) + 1)
@@ -412,21 +610,26 @@ class App(QMainWindow):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.itemSelectionChanged.connect(lambda: self._select(self.table.currentRow()))
-        self.grid = CoverGrid()
+        self.grid = CoverGrid(self.settings["cover_width"], on_zoom=self.zoom.setValue)
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.grid.customContextMenuRequested.connect(self._cover_menu)
+        self.grid.customContextMenuRequested.connect(self._grid_menu)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._table_menu)
         self.grid.itemSelectionChanged.connect(lambda: self._select(self.grid.currentRow()))
         self.views.addWidget(self.table)
         self.views.addWidget(self.grid)
         self.views.setCurrentIndex(1 if self.settings["games_view"] == "tiles" else 0)
+        self._show_zoom()
         column.addWidget(self.views, 1)
         buttons = QHBoxLayout()
+        self.game_buttons = []
         for name, key, action in ((G["disc"], "next_disc", self._next_disc),
                                   (G["play"], "xenia_button", self._play_on_pc)):
             button = QPushButton(tr(key))
             button.setIcon(icon(name))
             button.clicked.connect(action)
             buttons.addWidget(button)
+            self.game_buttons.append(button)
         column.addLayout(buttons)
         self._fill_tree()
         return box
@@ -445,6 +648,11 @@ class App(QMainWindow):
         self.find_button.clicked.connect(self._find_console)
         address.addWidget(self.find_button)
         column.addLayout(address)
+        self.capture_button = QPushButton(tr("capture_button"))
+        self.capture_button.clicked.connect(self._capture)
+        column.addWidget(self.capture_button)
+        column.addWidget(self._record_section())
+        column.addWidget(self._audio_section())
         self.push_button = QPushButton(tr("sync_button"), objectName="sync")
         self.push_button.setIcon(icon(G["sync"], "white", 22))
         self.push_button.setIconSize(QSize(22, 22))
@@ -477,20 +685,26 @@ class App(QMainWindow):
         self.autostart = Toggle(checked=self.settings["autostart_server"])
         self.with_windows = Toggle(checked=netiso_winstart.is_enabled())
         self.with_windows.toggled.connect(self._toggle_windows_start)
+        self.xenia_row = row(G["play"], self._xenia_text())
+        self.xenia_row.clicked.connect(self._choose_xenia)
         column.addWidget(collapsible(G["gear"], tr("qt_sync_settings"), [
             logins, destination,
             row(G["tiles"], tr("group_discs"), self.group_discs),
             row(G["power"], tr("autostart"), self.autostart),
             row(G["info"], tr("start_with_windows"), self.with_windows),
+            self.xenia_row,
         ], opened=False))
         tools = []
         for name, key, action in ((G["list"], "test_button", self._test_setup),
                                   (G["download"], "setup_button", lambda: self._setup()),
-                                  (G["screen"], "view_button", self._open_view)):
+                                  (G["screen"], "view_button", self._open_view),
+                                  (G["download"], "xbla_button", self._copy_packages_from_pc),
+                                  (G["download"], "packages_button", self._show_packages)):
             line = row(name, tr(key))
             line.clicked.connect(action)
             tools.append(line)
         self.test_button, self.setup_button = tools[0], tools[1]
+        self.tool_rows = tools
         column.addWidget(collapsible(G["wrench"], tr("qt_tools"), tools))
         self.fast_read = Toggle(checked=self.settings["fast_read"])
         column.addWidget(row(G["bolt"], "<b>%s</b>" % tr("qt_fast_loading"), self.fast_read))
@@ -522,7 +736,31 @@ class App(QMainWindow):
     def _set_view(self, index, mode):
         self.views.setCurrentIndex(index)
         self.settings["games_view"] = mode
+        self._show_zoom()
         save_settings(self._collect_settings())
+
+    def _show_zoom(self):
+        tiles = self.views.currentIndex() == 1
+        self.zoom.setVisible(tiles)
+        self.zoom_icon.setVisible(tiles)
+
+    def _zoom_covers(self, width):
+        self.grid.set_cover_width(width)
+        self.settings["cover_width"] = width
+
+    def _toggle_focus(self):
+        """Full screen with the games alone; the same button, Esc or F11 bring the rest back."""
+        self.focused = not self.focused
+        for widget in self.around_games:
+            widget.setVisible(not self.focused)
+        self.focus_button.setIcon(icon(G["fullscreen_exit" if self.focused else "fullscreen"]))
+        if self.focused:
+            self.was_maximized = self.isMaximized()
+            self.showFullScreen()
+        elif self.was_maximized:
+            self.showMaximized()
+        else:
+            self.showNormal()
 
     def _selected_tile(self):
         row_ = self.table.currentRow()
@@ -636,7 +874,17 @@ class App(QMainWindow):
         self._log(message)
 
     def _on_packages(self, payload):
-        self._offer_packages(*payload)
+        self.pending_packages = payload
+        if self.settings.get("packages_prompt", True):
+            self._offer_packages(*payload)
+        else:
+            self._log(tr("packages_waiting", count=len(payload[1])))
+
+    def _show_packages(self):
+        if self.pending_packages is None:
+            inform(self, tr("packages_none"))
+        else:
+            self._offer_packages(*self.pending_packages)
 
     def _on_view(self, payload):
         view, image, info, seconds = payload
@@ -703,6 +951,12 @@ class App(QMainWindow):
             "fast_read": self.fast_read.isChecked(),
             "console_ip": self.console_ip.text().strip(),
             "autostart_server": self.autostart.isChecked(),
+            "clip_quality": self.clip_quality.currentData(),
+            "clip_audio": self.clip_audio.isChecked(),
+            "audio_volume": self.audio_volume.value(),
+            "audio_device": self.audio_prefs[0],
+            "audio_latency": self.audio_prefs[1],
+            "audio_autostart": self.audio_autostart.isChecked(),
         })
         return self.settings
 
@@ -762,41 +1016,129 @@ class App(QMainWindow):
         return saved_cover(path, disc) if os.path.exists(path) else None
 
     def _fetch_covers(self):
-        """Covers the PC does not have yet, from the addresses Aurora keeps. Silent when
-        the console or XboxUnity cannot be reached: tried again at the next scan."""
-        settings = dict(self._collect_settings())
+        """Covers the PC does not have yet, from XboxUnity. Silent when the site cannot be
+        reached: tried again at the next scan."""
         missing = sorted({tile.title_id for tile in self.tiles if self._cover(tile.title_id, "") is None})
-        if not settings["console_ip"] or not missing or self.covers_busy:
+        if not missing or self.covers_busy:
             return
         self.covers_busy = True
         folder = self._covers_folder()
 
         def work():
             try:
-                ftp = netiso_console.connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
-                try:
-                    for title_id in netiso_content.download_covers(ftp, missing, folder):
-                        self.events.put(("cover", title_id))
-                finally:
-                    ftp.quit()
-            except (OSError, ftplib.Error, netiso_console.ConsoleError):
-                pass
+                for title_id in netiso_content.download_covers(missing, folder):
+                    self.events.put(("cover", title_id))
             finally:
                 self.covers_busy = False
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _cover_menu(self, position):
+    def _grid_menu(self, position):
         item = self.grid.itemAt(position)
-        if item is None:
-            return
-        title_id, disc = item.data(Qt.UserRole)
-        path = os.path.join(self._covers_folder(), "%08X.png" % title_id)
-        menu = QMenu(self.grid)
+        if item is not None:
+            self._game_menu(self.tiles[self.grid.row(item)], self.grid.viewport().mapToGlobal(position))
+
+    def _table_menu(self, position):
+        row_ = self.table.rowAt(position.y())
+        if row_ >= 0:
+            self._game_menu(self.tiles[row_], self.table.viewport().mapToGlobal(position))
+
+    def _game_menu(self, tile, position):
+        title_id = tile.title_id
+        menu = QMenu(self)
+        menu.addAction(icon(G["download"]), tr("cover_unity"), lambda: self._import_cover(tile))
         menu.addAction(icon(G["folder"]), tr("cover_choose"), lambda: self._choose_cover(title_id))
-        if os.path.exists(path):
-            menu.addAction(icon(G["refresh"]), tr("cover_reset"), lambda: self._reset_cover(title_id, item.text()))
-        menu.exec(self.grid.viewport().mapToGlobal(position))
+        if os.path.exists(os.path.join(self._covers_folder(), "%08X.png" % title_id)):
+            menu.addAction(icon(G["refresh"]), tr("cover_reset"), lambda: self._reset_cover(title_id, tile.name))
+        menu.addSeparator()
+        menu.addAction(icon(G["remove"], RED), tr("delete_pc"), lambda: self._delete_from_pc(tile))
+        menu.addAction(icon(G["remove"], RED), tr("delete_console"), lambda: self._delete_from_console(tile))
+        menu.exec(position)
+
+    def _save_cover(self, title_id, image):
+        os.makedirs(self._covers_folder(), exist_ok=True)
+        front_cover(image).save(os.path.join(self._covers_folder(), "%08X.png" % title_id))
+        self._on_cover(title_id)
+
+    def _import_cover(self, tile):
+        dialog = CoverPicker(self, tile)
+        if dialog.exec() and dialog.chosen() is not None:
+            self._save_cover(tile.title_id, dialog.chosen())
+
+    def _on_cover_found(self, payload):
+        dialog, data = payload
+        if dialog.isVisible():
+            dialog.add(data)
+
+    def _is_playing(self, tile):
+        playing, _total = self.server.status()
+        if playing and playing[0] == tile.name:
+            inform(self, tr("delete_playing"), "warning")
+            return True
+        return False
+
+    def _delete_from_pc(self, tile):
+        """To the Recycle Bin, one disc after the other: never a permanent deletion."""
+        if self._is_playing(tile):
+            return
+        paths = [game.path for game in tile.games]
+        paths += [game.path + ".data" for game in tile.games if game.is_god]   # the game itself: the header file alone is tiny
+        if not ask(self, tr("delete_pc_ask", files="\n".join(paths)), default_yes=False):
+            return
+        for path in paths:
+            if not QFile.moveToTrash(path)[0]:
+                inform(self, tr("delete_pc_failed", path=path), "error")
+                break
+        else:
+            self._log(tr("delete_pc_done", name=tile.name))
+        self._scan()
+
+    def _delete_from_console(self, tile):
+        if self.busy:
+            return
+        settings = self._console_settings()
+        if settings is None:
+            return
+        self._set_busy(True)
+        self._log(tr("delete_searching", name=tile.name))
+
+        def work():
+            try:
+                self.events.put(("copies", (tile, settings) + netiso_console.console_copies(settings, tile)))
+            except netiso_console.ConsoleError as error:
+                self.events.put(("deleted", (tile, tr("delete_console_failed", error=error), False)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_copies(self, payload):
+        """Shows exactly what would go, then deletes in the background if confirmed."""
+        tile, settings, tile_name, folders = payload
+        if not tile_name and not folders:
+            self._set_busy(False)
+            inform(self, tr("delete_console_none", name=tile.name))
+            return
+        lines = ([tr("delete_console_tile", name=tile_name)] if tile_name else []) + folders
+        if not ask(self, tr("delete_console_ask", paths="\n".join(lines)), default_yes=False):
+            self._set_busy(False)
+            return
+
+        def work():
+            try:
+                netiso_console.delete_from_console(settings, tile_name, folders,
+                                                   lambda text: self.events.put(("log", text)))
+                self.events.put(("deleted", (tile, tr("delete_console_done", name=tile.name), True)))
+            except netiso_console.ConsoleError as error:
+                self.events.put(("deleted", (tile, tr("delete_console_failed", error=error), False)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_deleted(self, payload):
+        tile, message, done = payload
+        self._set_busy(False)
+        if done:
+            self.states.pop(tile.name, None)
+            self._fill_tree()
+        self._log(message)
 
     def _choose_cover(self, title_id):
         """A picture from the PC (CoverCentury or anywhere) in place of this game's cover."""
@@ -808,9 +1150,7 @@ class App(QMainWindow):
         if image.isNull():
             inform(self, tr("cover_bad_image"), "error")
             return
-        os.makedirs(self._covers_folder(), exist_ok=True)
-        front_cover(image).save(os.path.join(self._covers_folder(), "%08X.png" % title_id))
-        self._on_cover(title_id)
+        self._save_cover(title_id, image)
 
     def _reset_cover(self, title_id, name):
         os.remove(os.path.join(self._covers_folder(), "%08X.png" % title_id))
@@ -1212,6 +1552,8 @@ class App(QMainWindow):
         column.addWidget(scrolled(boxes, "choices"), 1)
         update()
         column.addWidget(total)
+        never = QCheckBox(tr("packages_never"), checked=not self.settings.get("packages_prompt", True))
+        column.addWidget(never)
         buttons = QDialogButtonBox()
         buttons.addButton(tr("packages_install"), QDialogButtonBox.AcceptRole)
         buttons.addButton(tr("cancel"), QDialogButtonBox.RejectRole)
@@ -1219,10 +1561,53 @@ class App(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         column.addWidget(buttons)
         dialog.resize(640, 560)
-        if dialog.exec():
+        accepted = dialog.exec()
+        self.settings["packages_prompt"] = not never.isChecked()
+        save_settings(self.settings)
+        if accepted:
             selected = [p for p, b in chosen if b.isChecked()]
             if selected:
+                self.pending_packages = None   # installed: the next sending of the tiles finds what is still missing
                 self._install_packages(settings, selected)
+
+    def _copy_packages_from_pc(self):
+        """XBLA games (and their DLC or updates) are packages, not discs: they cannot be streamed, they are copied."""
+        if self.busy:
+            return
+        settings = self._console_settings()
+        if settings is None:
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("xbla_pick"))
+        if not paths:
+            return
+        packages = []
+        for path in paths:
+            info = netiso_content.stfs_info(path)
+            if info is None or info[0] == "other":
+                inform(self, tr("not_a_package", path=os.path.basename(path)), "warning")
+            else:
+                packages.append((path, info[3] or os.path.basename(path)))
+        if not packages:
+            return
+        self._set_busy(True)
+
+        def work():
+            done = 0
+            try:
+                ftp = netiso_console.connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
+                try:
+                    for path, name in packages:
+                        self.events.put(("log", tr("xbla_copying", name=name, size=os.path.getsize(path) / 2 ** 20)))
+                        netiso_content.install_package(ftp, path)
+                        done += 1
+                finally:
+                    ftp.quit()
+                message = tr("xbla_done", count=done)
+            except (netiso_console.ConsoleError, OSError, ftplib.Error) as error:
+                message = tr("packages_failed", count=done, error=error)
+            self.events.put(("pushed", (message, None)))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _install_packages(self, settings, pending):
         self._set_busy(True)
@@ -1287,6 +1672,476 @@ class App(QMainWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _record_section(self):
+        """One Start/Stop button, and the settings under it. The rest is automatic: settings go with Start,
+        clips are fetched and converted when the console FTP answers again."""
+        self.clip_quality = QComboBox()
+        for key in netiso_clip.PRESETS:
+            self.clip_quality.addItem(tr("clip_q_" + key), key)
+        found = self.clip_quality.findData(self.settings["clip_quality"])
+        self.clip_quality.setCurrentIndex(found if found >= 0 else self.clip_quality.findData(netiso_clip.DEFAULT_QUALITY))
+        self.clip_audio = Toggle(checked=self.settings["clip_audio"])
+        self.recording = False
+        self.clips_pending = False
+        self.watch_busy = False
+        self.purge_busy = False
+        self.watch_tick = 0
+        self.record_button = QPushButton(tr("record_start"))
+        self.record_button.clicked.connect(self._toggle_record)
+        self.clip_status = QLabel("", objectName="hint", wordWrap=True)
+        self.clip_fetch = QPushButton(tr("clip_fetch_now"))
+        self.clip_fetch.clicked.connect(self._fetch_clips_now)
+        self.clip_open = QPushButton(tr("clip_open_folder"))
+        self.clip_open.clicked.connect(lambda: os.startfile(video_folder()))
+        for hidden in (self.clip_status, self.clip_fetch, self.clip_open):
+            hidden.hide()
+        self.fetch_asked = False
+        self.clip_purge = QPushButton(tr("purge_button"))
+        self.clip_purge.clicked.connect(self._purge_clips)
+        self.clip_timer = QTimer(self)
+        self.clip_timer.timeout.connect(self._watch_clips)
+        self.clip_timer.start(CLIP_WATCH_MS)
+        box = QWidget()
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.record_button)
+        for shown_when_needed in (self.clip_status, self.clip_fetch, self.clip_open):
+            layout.addWidget(shown_when_needed)
+        layout.addWidget(collapsible(G["gear"], tr("record_section"), [
+            row(G["gear"], tr("clip_quality"), self.clip_quality),
+            row(G["play"], tr("clip_audio"), self.clip_audio), self.clip_purge], opened=False))
+        return box
+
+    def _toggle_record(self):
+        host = self.console_ip.text().strip()
+        if not host:
+            inform(self, tr("find_none"))
+            return
+        action = "stop" if self.recording else "start"
+        settings = self._collect_settings()
+        self.record_button.setEnabled(False)
+
+        def work():
+            try:
+                netiso_clip.send_record(host, action, settings["clip_quality"], settings["clip_audio"])
+                self.events.put(("recorded", (action, None)))
+            except (OSError, netiso_xbdm.XbdmError) as error:
+                self.events.put(("recorded", (action, str(error))))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_recorded(self, payload):
+        action, error = payload
+        self.record_button.setEnabled(True)
+        if error:
+            self._log(tr("record_failed", error=error))
+            return
+        self._set_recording(action == "start")
+        self._log(tr("record_requested_" + action))
+
+    def _set_recording(self, recording):
+        self.recording = recording
+        self.record_button.setText(tr("record_stop" if recording else "record_start"))
+
+    def _watch_clips(self):
+        """Every few seconds: follow the recording state (also when it was started with Ctrl + 2 on the console), and,
+        when no game runs and the console FTP answers, fetch and convert the clips that are not converted yet."""
+        host = self.console_ip.text().strip()
+        if not host or self.watch_busy or self.purge_busy:
+            return
+        self.watch_busy = True
+        self.watch_tick += 1
+        settings = self._collect_settings()
+        fetch_now = self.clips_pending or self.watch_tick % CLIP_FETCH_EVERY == 0
+
+        def work():
+            try:
+                try:
+                    state = netiso_clip.read_state(host)
+                except (OSError, netiso_xbdm.XbdmError):
+                    state = None
+                self.events.put(("recstate", state))
+                if state is not None and state[0] == "REC":
+                    return   # a game is running and recording: the FTP is off
+                if not fetch_now:
+                    return
+                try:
+                    socket.create_connection((host, 21), 2).close()
+                    ftp = netiso_console.connect(host, settings["ftp_user"], settings["ftp_password"])
+                except (OSError, netiso_console.ConsoleError):
+                    self.events.put(("clipswait", None))
+                    return   # Aurora is not up yet: try again later
+                names = {"clip": ""}
+
+                def log(text):
+                    names["clip"] = text.split(":")[0]
+                    self.events.put(("log", text))
+
+                def progress(done, total):
+                    if done % 20 == 0 or done == total:
+                        self.events.put(("log", tr("clip_progress", name=names["clip"], done=done, total=total)))
+
+                try:
+                    with ftp:
+                        made = netiso_clip.pull_clips(ftp, settings["remote_root"] + "/Clips", video_folder(), 1, log, progress)
+                    self.events.put(("clipsdone", made))
+                except (OSError, netiso_console.ConsoleError, netiso_clip.ClipError) as error:
+                    self.events.put(("log", tr("clip_failed", error=error)))
+            finally:
+                self.events.put(("watchdone", None))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_watchdone(self, _payload):
+        self.watch_busy = False
+
+    def _fetch_clips_now(self):
+        self.clips_pending = True
+        self.fetch_asked = True
+        self._watch_clips()
+
+    def _clip_notice(self, text):
+        """Under the record button, in the log, and a flash of the taskbar button when the window is behind."""
+        self.clip_status.setText(text)
+        self.clip_status.show()
+        self._log(text)
+        QApplication.alert(self)
+
+    def _on_clipswait(self, _payload):
+        if self.fetch_asked:   # the user clicked: say why nothing came
+            self.fetch_asked = False
+            self._clip_notice(tr("clip_wait_aurora"))
+
+    def _on_clipsdone(self, made):
+        self.clips_pending = False
+        self.fetch_asked = False
+        self.clip_fetch.hide()
+        if made:
+            name = os.path.basename(made[-1])
+            self._clip_notice(tr("clip_ready", name=name) + ("" if name.lower().endswith(".mp4") else " " + tr("clip_no_ffmpeg")))
+            self.clip_open.show()
+
+    def _on_recstate(self, state):
+        if state is None:
+            return
+        word, rest = state
+        if word == "REC" and not self.recording:
+            self._set_recording(True)
+            self._log(tr("record_started_console"))
+        elif word == "IDLE" and self.recording:
+            self._set_recording(False)
+            self.clips_pending = True
+            self._log(tr("record_saved", info=rest))
+            self._clip_notice(tr("clip_saved_notice"))
+            self.clip_fetch.show()
+
+    def _audio_section(self):
+        """Live sound from the console for a player whose screen has no speakers: it comes out on the PC's default output or on the
+        chosen one (the headset), keeps going across games, Aurora and the dashboard, and can start with the Manager."""
+        self.audio_session = None
+        self.audio_muted = False
+        self.audio_prefs = (self.settings["audio_device"], self.settings["audio_latency"])
+        self.audio_toggle = Toggle()
+        self.audio_toggle.clicked.connect(self._toggle_audio)
+        self.audio_volume = QSlider(Qt.Horizontal)
+        self.audio_volume.setRange(0, 100)
+        self.audio_volume.setValue(int(self.settings["audio_volume"]))
+        self.audio_volume.setMinimumWidth(90)
+        self.audio_mute = QPushButton(tr("audio_mute"), checkable=True)
+        self.audio_mute.toggled.connect(self._mute_audio)
+        volume = QWidget()
+        volume_row = QHBoxLayout(volume)
+        volume_row.setContentsMargins(0, 0, 0, 0)
+        volume_row.addWidget(self.audio_volume, 1)
+        volume_row.addWidget(self.audio_mute)
+        self.audio_device = QComboBox()
+        self._fill_outputs()
+        self.audio_device.currentIndexChanged.connect(self._audio_prefs_changed)
+        self.audio_latency = QComboBox()
+        self.audio_latency.addItem(tr("audio_latency_low"), "low")
+        self.audio_latency.addItem(tr("audio_latency_normal"), "normal")
+        found = self.audio_latency.findData(self.settings["audio_latency"])
+        self.audio_latency.setCurrentIndex(found if found >= 0 else 0)
+        self.audio_latency.currentIndexChanged.connect(self._audio_prefs_changed)
+        self.audio_autostart = Toggle(checked=bool(self.settings["audio_autostart"]))
+        box = QWidget()
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(row(G["wifi"], tr("audio_live"), self.audio_toggle))
+        layout.addWidget(row(G["play"], tr("audio_volume"), volume))
+        layout.addWidget(collapsible(G["gear"], tr("audio_settings"), [
+            row(G["screen"], tr("audio_device"), self.audio_device),
+            row(G["gear"], tr("audio_latency"), self.audio_latency),
+            row(G["play"], tr("audio_autostart"), self.audio_autostart)], opened=False))
+        self.audio_health = QTimer(self)
+        self.audio_health.timeout.connect(self._audio_check_health)
+        self.audio_health.start(10000)
+        self.audio_underruns = 0
+        self.audio_hinted = False
+        if self.settings["audio_autostart"]:
+            QTimer.singleShot(2500, self._autostart_audio)   # the console may still be starting: the session retries by itself
+        return box
+
+    def _fill_outputs(self):
+        """The Windows default first, then each output by the name Windows shows; the remembered one is selected when it is still there."""
+        self.audio_device.blockSignals(True)
+        self.audio_device.clear()
+        try:
+            outputs, default_name = netiso_player.list_outputs()
+            self.audio_device.addItem(tr("audio_default_output", name=default_name), "")
+            for name, _index in outputs[1:]:
+                self.audio_device.addItem(name, name)
+        except netiso_player.PlayerError:
+            self.audio_device.addItem(tr("audio_default_output", name="Windows"), "")
+        found = self.audio_device.findData(self.audio_prefs[0])
+        self.audio_device.setCurrentIndex(found if found >= 0 else 0)
+        self.audio_device.blockSignals(False)
+
+    def _audio_prefs_changed(self, _index=None):
+        self.audio_prefs = (self.audio_device.currentData() or "", self.audio_latency.currentData() or "low")
+        session = self.audio_session
+        if session:
+            threading.Thread(target=self._apply_audio_prefs, args=(session,), daemon=True).start()
+
+    def _apply_audio_prefs(self, session):
+        """A game keeps one connection for as long as it runs: switch the output of the stream playing now, not at the next one."""
+        try:
+            switched = session.listener.replace_sink()
+        except Exception as error:
+            self.events.put(("audio", ("fallback_api", str(error))))
+            return
+        sink = getattr(session.listener.stream, "sink", None)
+        self.events.put(("audio", ("switched", getattr(sink, "device", "") or "Windows") if switched else ("next", "")))
+
+    def _mute_audio(self, muted):
+        self.audio_muted = muted   # the stream stays open: only the volume goes to zero
+
+    def _audio_volume(self):
+        return 0.0 if self.audio_muted else self.audio_volume.value() / 100.0
+
+    def _audio_sink(self):
+        device, latency = self.audio_prefs
+        return netiso_player.make_sink(device, latency, lambda kind, text: self.events.put(("audio", (kind, text))))
+
+    def _autostart_audio(self):
+        if self.console_ip.text().strip() and not self.audio_session:
+            self.audio_toggle.setChecked(True)
+            self._toggle_audio()
+
+    def _toggle_audio(self):
+        host = self.console_ip.text().strip()
+        if not self.audio_toggle.isChecked():
+            self._stop_audio()
+            return
+        if not host:
+            self.audio_toggle.setChecked(False)
+            inform(self, tr("find_none"))
+            return
+        if self.audio_session:
+            return
+        self._fill_outputs()
+        try:
+            self.audio_session = netiso_audio.Session(
+                host, local_ip(host), self._audio_sink, self._audio_volume,
+                lambda kind, text: self.events.put(("audio", (kind, text))), layout=self.settings.get("audio_layout") or None)
+        except (OSError, netiso_audio.AudioError) as error:
+            self.audio_toggle.setChecked(False)
+            self._log(tr("audio_failed", error=error))
+            return
+        self._log(tr("audio_started"))
+
+    def _stop_audio(self):
+        session, self.audio_session = self.audio_session, None
+        if session:
+            threading.Thread(target=session.stop, daemon=True).start()
+
+    def _on_audio(self, payload):
+        kind, text = payload
+        if kind == "connected":
+            self._log(tr("audio_connected", host=text))
+        elif kind == "down":
+            self._log(tr("audio_down", reason=text))
+        elif kind == "recovered":
+            self._log(tr("audio_recovered"))
+        elif kind == "fallback":
+            self._log(tr("audio_device_missing", name=text))
+        elif kind == "switched":
+            self._log(tr("audio_prefs_now", name=text))
+        elif kind == "next":
+            self._log(tr("audio_prefs_next"))
+        elif kind == "fallback_api":
+            self._log(tr("audio_old_output", error=text))
+
+    def _audio_check_health(self):
+        """Crackles come from a queue that runs dry: after a few of them in a row with the low latency, say once what to change."""
+        session = self.audio_session
+        stream = session.listener.stream if session else None
+        sink = getattr(stream, "sink", None)
+        underruns = getattr(sink, "underruns", None)
+        if underruns is None:
+            return
+        gained, self.audio_underruns = underruns - self.audio_underruns, underruns
+        if gained >= 5 and not self.audio_hinted and self.audio_prefs[1] == "low":
+            self.audio_hinted = True
+            self._log(tr("audio_crackles"))
+
+    # ---- emptying the console's clip folder (the only deletion the Manager does on the console) ----
+
+    def _purge_transport(self, host, settings):
+        """(transport, ftp to close or None): FTP when Aurora answers, else xbdm (a game is running)."""
+        try:
+            socket.create_connection((host, 21), 2).close()
+            ftp = netiso_console.connect(host, settings["ftp_user"], settings["ftp_password"])
+            return netiso_purge.FtpTransport(ftp, settings["remote_root"] + "/Clips"), ftp
+        except (OSError, netiso_console.ConsoleError):
+            return netiso_purge.XbdmTransport(host), None
+
+    def _purge_clips(self):
+        host = self.console_ip.text().strip()
+        if not host:
+            inform(self, tr("find_none"))
+            return
+        if self.recording:
+            inform(self, tr("purge_recording"), "warning")
+            return
+        if self.purge_busy or self.watch_busy:
+            inform(self, tr("purge_busy"), "warning")
+            return
+        self.purge_busy = True
+        self.clip_purge.setEnabled(False)
+        settings = self._collect_settings()
+        folder = video_folder()
+
+        def work():
+            ftp = None
+            try:
+                transport, ftp = self._purge_transport(host, settings)
+                if transport.kind == "xbdm" and netiso_purge.recording_now(host):
+                    raise netiso_purge.PurgeError(tr("purge_recording"))
+                self.events.put(("purgeplan", (netiso_purge.make_plan(transport.list(), folder), transport.kind)))
+            except (OSError, netiso_xbdm.XbdmError, netiso_console.ConsoleError, netiso_purge.PurgeError) as error:
+                self.events.put(("purgedone", tr("purge_failed", error=error)))
+            finally:
+                if ftp:
+                    try:
+                        ftp.quit()
+                    except Exception:
+                        pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_purgeplan(self, payload):
+        clips, kind = payload
+        if not clips:
+            self._on_purgedone(tr("purge_none"))
+            return
+        missing = [c for c in clips if not c.on_pc]
+        box = QMessageBox(self)
+        box.setWindowTitle("NetISO Manager")
+        box.setIcon(QMessageBox.Warning)
+        box.setText(tr("purge_confirm", count=len(clips), mb="%.0f" % (sum(c.size for c in clips) / 1e6),
+                       missing=len(missing), safe=len(clips) - len(missing)))
+        check = QCheckBox(tr("purge_unfetched"))
+        check.setEnabled(bool(missing))
+        box.setCheckBox(check)
+        delete = box.addButton(tr("purge_delete"), QMessageBox.DestructiveRole)
+        cancel = box.addButton(tr("cancel"), QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.exec()
+        if box.clickedButton() is not delete:
+            self._on_purgedone(None)
+            return
+        chosen, kept = netiso_purge.selection(clips, check.isChecked())
+        if not chosen:
+            self._on_purgedone(tr("purge_nothing"))
+            return
+        host = self.console_ip.text().strip()
+        settings = self._collect_settings()
+
+        def work():
+            ftp = None
+            try:
+                transport, ftp = self._purge_transport(host, settings)
+                if transport.kind == "xbdm" and netiso_purge.recording_now(host):
+                    raise netiso_purge.PurgeError(tr("purge_recording"))
+                deleted, skipped, freed = netiso_purge.purge(
+                    transport, chosen, lambda line: self.events.put(("log", line)),
+                    netiso_purge.free_bytes(host), lambda: netiso_purge.free_bytes(host))
+                self.events.put(("purgedone", tr("purge_done", deleted=deleted, kept=len(kept) + skipped, mb="%.0f" % (freed / 1e6))))
+            except (OSError, netiso_xbdm.XbdmError, netiso_console.ConsoleError, netiso_purge.PurgeError) as error:
+                self.events.put(("purgedone", tr("purge_failed", error=error)))
+            finally:
+                if ftp:
+                    try:
+                        ftp.quit()
+                    except Exception:
+                        pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_purgedone(self, text):
+        self.purge_busy = False
+        self.clip_purge.setEnabled(True)
+        if text:
+            self._log(text)
+
+    def _capture(self):
+        host = self.console_ip.text().strip()
+        if not host:
+            inform(self, tr("find_none"))
+            return
+        self.capture_button.setEnabled(False)
+        if self.view is not None:
+            self.view.shot.setEnabled(False)
+        self._log(tr("capture_running"))
+        folder = video_folder()
+        path = os.path.join(folder, time.strftime("Xbox360_%Y%m%d_%H%M%S.png"))
+
+        def work():
+            try:
+                os.makedirs(folder, exist_ok=True)
+                result = netiso_capture.capture(host, path)
+                texts = [tr("capture_done", fmt=result.decoder, layout=result.layout, path=path)]
+                texts += [tr("capture_warning", warning=w) for w in result.warnings]
+                self.events.put(("captured", texts))
+                self.events.put(("picture", path))
+            except (netiso_capture.NoReport, netiso_capture.UnsupportedFormat) as error:
+                self.events.put(("captured", [tr("capture_no_picture", error=error, raw=path[:-4] + ".raw")]))
+            except (OSError, netiso_capture.CaptureError, KeyError) as error:
+                self.events.put(("captured", [tr("capture_failed", error=error)]))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_viewlive(self, payload):
+        view, kind, text = payload
+        if view is self.view:
+            view.live_event(kind, text)
+
+    def _on_picture(self, path):
+        """The screenshot just taken, shown on screen: one window, reused by the next one."""
+        pixmap = QPixmap(path)
+        if pixmap.isNull():
+            return
+        if self.shot_window is None:
+            self.shot_window = QDialog(self)
+            column = QVBoxLayout(self.shot_window)
+            self.shot_picture = QLabel(alignment=Qt.AlignCenter)
+            self.shot_path = QLabel(wordWrap=True, textInteractionFlags=Qt.TextSelectableByMouse)
+            folder = QPushButton(tr("capture_folder"))
+            folder.clicked.connect(lambda: os.startfile(video_folder()))
+            for widget in (self.shot_picture, self.shot_path, folder):
+                column.addWidget(widget)
+        self.shot_window.setWindowTitle(os.path.basename(path))
+        self.shot_picture.setPixmap(pixmap.scaled(960, 540, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.shot_path.setText(path)
+        self.shot_window.show()
+        self.shot_window.raise_()
+
+    def _on_captured(self, texts):
+        self.capture_button.setEnabled(True)
+        for text in texts:
+            self._log(text)
+        if self.view is not None:        # the view's own button: re-enabled, and the file name shown under the picture
+            self.view.shot.setEnabled(True)
+            self.view.status.setText(texts[0])
+
     def _console_found(self, payload):
         confirmed, hosts, quiet = payload
         self.find_button.setEnabled(True)
@@ -1306,18 +2161,30 @@ class App(QMainWindow):
         if others:
             self._log(tr("find_others", hosts=", ".join(others)))
 
+    def _xenia_text(self):
+        path = self.settings.get("xenia_path", "")
+        return '%s<br><span style="color:#a3adb0; font-size:9pt">%s</span>' % (
+            tr("xenia_setting"), path.replace("&", "&amp;").replace("<", "&lt;") if path else tr("xenia_not_set"))
+
+    def _choose_xenia(self):
+        """Asks where xenia_canary.exe is; True when one was chosen."""
+        current = self.settings.get("xenia_path", "")
+        xenia, _ = QFileDialog.getOpenFileName(self, tr("xenia_pick"), os.path.dirname(current), "Xenia (*.exe)")
+        if not xenia:
+            return False
+        self.settings["xenia_path"] = os.path.normpath(xenia)
+        save_settings(self._collect_settings())
+        self.xenia_row.label.setText(self._xenia_text())
+        return True
+
     def _play_on_pc(self):
         tile = self._selected_tile()
         if tile is None:
             inform(self, tr("xenia_no_game"))
             return
         xenia = self.settings.get("xenia_path", "")
-        if not xenia or not os.path.isfile(xenia):
-            xenia, _ = QFileDialog.getOpenFileName(self, tr("xenia_pick"), "", "Xenia (*.exe)")
-            if not xenia:
-                return
-            self.settings["xenia_path"] = os.path.normpath(xenia)
-            save_settings(self._collect_settings())
+        if (not xenia or not os.path.isfile(xenia)) and not self._choose_xenia():
+            return
         try:
             netiso_tools.launch_xenia(self.settings["xenia_path"], tile.game())
             self._log(tr("xenia_started", name=tile.name))
@@ -1354,4 +2221,5 @@ def main():
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()   # the clip converter starts worker processes
     main()

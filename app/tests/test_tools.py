@@ -235,6 +235,78 @@ class MarkerTests(unittest.TestCase):
         self.assertFalse(self.run_marker(files, False))
 
 
+class DeleteFromConsoleTests(unittest.TestCase):
+    FOLDERS = ["/Hdd1/Games", "/Usb0/Xbox"]
+
+    def test_only_folders_inside_the_game_folders_can_go(self):
+        ok = netiso_console.deletable
+        self.assertTrue(ok("/Hdd1/Games/Halo 3", self.FOLDERS))
+        self.assertTrue(ok("/hdd1/games/Halo 3/Disc 1", self.FOLDERS))
+        self.assertTrue(ok("/Usb0/Content/0000000000000000/4D5307F4/00007000", self.FOLDERS))
+        for path in ("/Hdd1/Games", "/Hdd1/Games/", "/Hdd1", "/", "/Hdd1/Apps/Aurora", "/Hdd1/GamesOld/Halo",
+                     "/Hdd1/Games/../Apps", "/Hdd1/Content/E0000C7B8DA364D5/FFFE07D1",
+                     "/Game/Data/Databases"):
+            self.assertFalse(ok(path, self.FOLDERS), path)
+
+    def test_delete_tree_empties_then_removes(self):
+        tree = {"/Hdd1/Games/X": [("default.xex", False), ("Data", True)], "/Hdd1/Games/X/Data": [("a.bin", False)]}
+        calls = []
+
+        class Ftp:
+            def delete(self, path):
+                calls.append("file " + path)
+
+            def cwd(self, path):
+                pass
+
+            def rmd(self, path):
+                calls.append("dir " + path)
+
+        with mock.patch.object(netiso_console, "list_dir", lambda ftp, path: tree.get(path, [])):
+            netiso_console.delete_tree(Ftp(), "/Hdd1/Games/X")
+        self.assertEqual(calls, ["file /Hdd1/Games/X/default.xex", "file /Hdd1/Games/X/Data/a.bin",
+                                 "dir /Hdd1/Games/X/Data", "dir /Hdd1/Games/X"])
+
+    def test_a_shared_voice_pack_id_never_selects_another_games_folder(self):
+        class Game:
+            def __init__(self, title_id):
+                self.title_id = title_id
+
+        class Tile:
+            name = "Resident Evil 6"
+            games = [Game(0x43430819), Game(netiso_console.netiso_iso.GENERIC_DISC_TITLE)]
+
+        class Ftp:
+            def quit(self):
+                pass
+
+        def installed(ftp, folders, drives, skip, locations=None):
+            locations[0x43430819] = ["/Hdd1/Games/RE6"]
+            locations[netiso_console.netiso_iso.GENERIC_DISC_TITLE] = ["/Hdd1/Games/Other game voices"]
+            locations[0x11111111] = ["/Hdd1/Games/Another"]
+
+        settings = {"remote_root": "/Hdd1/NetISO", "console_game_folders": ["/Hdd1/Games"],
+                    "console_ip": "192.0.2.10", "ftp_user": "", "ftp_password": ""}
+        with mock.patch.object(netiso_console, "connect", return_value=Ftp()), \
+                mock.patch.object(netiso_console, "installed_games", installed), \
+                mock.patch.object(netiso_console, "existing_tiles", return_value=["resident evil 6"]):
+            self.assertEqual(netiso_console.console_copies(settings, Tile()),
+                             ("resident evil 6", ["/Hdd1/Games/RE6"]))
+
+    def test_a_folder_outside_the_game_folders_is_refused_at_delete_time(self):
+        class Ftp:
+            def quit(self):
+                pass
+
+        settings = {"remote_root": "/Hdd1/NetISO", "console_game_folders": ["/Hdd1/Games"],
+                    "console_ip": "192.0.2.10", "ftp_user": "", "ftp_password": ""}
+        with mock.patch.object(netiso_console, "connect", return_value=Ftp()), \
+                mock.patch.object(netiso_console, "delete_tree") as delete:
+            with self.assertRaises(netiso_console.ConsoleError):
+                netiso_console.delete_from_console(settings, None, ["/Hdd1/Apps/Aurora"], lambda text: None)
+        delete.assert_not_called()
+
+
 class VersionNumberTests(unittest.TestCase):
     def test_app_and_installer_carry_the_same_version(self):
         """The number shown in the window must be the one of the installer."""

@@ -20,7 +20,8 @@ GREEN = "#78ed20"
 ORANGE = "#f5a623"
 RED = "#ff5a52"
 BLUE = "#5ab4ff"
-COVER = QSize(120, 168)
+COVER = QSize(240, 336)          # covers are drawn this big; the grid shows them smaller (zoom)
+COVER_LAYOUT = QSize(120, 168)   # the size the cover drawings are laid out at
 ICON_FONT = "Segoe Fluent Icons"
 # Icon files in ui/icons: Lucide line icons (ISC licence, LICENSE-lucide.txt) under the kit's names.
 G = {"folder": "folder", "add_folder": "add-folder", "pad": "gamepad", "search": "search", "sync": "sync",
@@ -28,7 +29,8 @@ G = {"folder": "folder", "add_folder": "add-folder", "pad": "gamepad", "search":
      "tiles": "tiles", "disc": "disc", "play": "play", "wifi": "network", "chevron": "chevron",
      "user": "user", "file": "journal", "bolt": "bolt", "power": "power", "info": "info",
      "globe": "globe", "help": "help", "heart": "heart", "destination": "destination",
-     "remove": "remove", "refresh": "refresh"}
+     "remove": "remove", "refresh": "refresh", "fullscreen": "fullscreen",
+     "fullscreen_exit": "fullscreen-exit", "zoom": "zoom"}
 
 STYLE = """
 * { font-family: 'Segoe UI'; font-size: 11pt; color: #edf1f2; }
@@ -52,6 +54,8 @@ QPushButton:disabled { color: #6b746e; border-color: #2f3639; }
 #view:checked { background: #34501c; border-color: %(green)s; }
 QLineEdit { background: #0f1416; border: 1px solid #3a4246; border-radius: 7px; padding: 10px 12px; font-size: 11pt; }
 QLineEdit:focus { border-color: %(green)s; }
+QComboBox { background: #0f1416; color: #e8eef0; border: 1px solid #3a4246; border-radius: 7px; padding: 6px 10px; font-size: 10pt; min-width: 150px; }
+QComboBox QAbstractItemView { background: #0f1416; color: #e8eef0; selection-background-color: #2a3a22; }
 QListWidget { background: transparent; border: none; outline: none; }
 QListWidget::item { padding: 6px 8px; border-radius: 5px; }
 QListWidget::item:selected { background: #34501c; border: 1px solid %(green)s; color: white; }
@@ -76,6 +80,9 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 QMenu { background: #1a1f1c; border: 1px solid #3a423d; }
 QMenu::item { padding: 6px 18px; }
 QMenu::item:selected { background: #34501c; }
+QSlider::groove:horizontal { height: 4px; background: #3a4246; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: %(green)s; border-radius: 2px; }
+QSlider::handle:horizontal { width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; background: white; }
 QCheckBox::indicator { width: 18px; height: 18px; border: 1px solid #77848a; border-radius: 4px; background: #1a2023; }
 QCheckBox::indicator:hover { border-color: %(green)s; }
 QCheckBox::indicator:checked { background: %(green)s; border-color: %(green)s; image: url(%(check)s); }
@@ -258,22 +265,46 @@ class TransferFlow(QWidget):
 
 
 class CoverGrid(QListWidget):
-    """The games as covers. Cells widen so the columns fill the whole width:
-    no empty strip on the right."""
+    """The games as covers. Cells widen so the columns fill the whole width (no empty
+    strip on the right), the view scrolls by pixels rather than by rows, and the
+    covers can be made bigger or smaller (Ctrl + wheel, or set_cover_width)."""
 
-    def __init__(self):
+    MIN_WIDTH, MAX_WIDTH = 90, COVER.width()
+
+    def __init__(self, cover_width=120, on_zoom=None):
         super().__init__()
+        self.on_zoom = on_zoom
         self.setViewMode(QListWidget.IconMode)
-        self.setIconSize(COVER)
         self.setResizeMode(QListWidget.Adjust)
         self.setMovement(QListWidget.Static)
         self.setWordWrap(True)
+        self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.verticalScrollBar().setSingleStep(24)
+        self.set_cover_width(cover_width)
+
+    def set_cover_width(self, width):
+        self.cover = QSize(width, round(width * COVER.height() / COVER.width()))
+        self.setIconSize(self.cover)
+        self._fit()
+
+    def _fit(self):
+        width = self.viewport().width() - 2
+        columns = max(1, width // (self.cover.width() + 22))
+        self.setGridSize(QSize(width // columns, self.cover.height() + 60))   # two lines of title
 
     def resizeEvent(self, event):
-        width = self.viewport().width() - 2
-        columns = max(1, width // (COVER.width() + 22))
-        self.setGridSize(QSize(width // columns, COVER.height() + 60))   # two lines of title
+        self._fit()
         super().resizeEvent(event)
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.ControlModifier:
+            step = 10 if event.angleDelta().y() > 0 else -10
+            width = max(self.MIN_WIDTH, min(self.MAX_WIDTH, self.cover.width() + step))
+            self.set_cover_width(width)
+            if self.on_zoom:
+                self.on_zoom(width)
+            return
+        super().wheelEvent(event)
 
 
 class Panel(QFrame):
@@ -405,9 +436,10 @@ def saved_cover(path, disc=""):
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.SmoothPixmapTransform)
     painter.drawPixmap(pixmap.rect(), image.scaled(COVER, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+    painter.scale(COVER.width() / COVER_LAYOUT.width(), COVER.height() / COVER_LAYOUT.height())
     if disc:
         painter.setFont(QFont("Segoe UI", 8, QFont.Bold))
-        badge = QRectF(COVER.width() - 34, COVER.height() - 22, 30, 18)
+        badge = QRectF(COVER_LAYOUT.width() - 34, COVER_LAYOUT.height() - 22, 30, 18)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(0, 0, 0, 190))
@@ -432,18 +464,20 @@ def placeholder_cover(name, title_id, disc=""):
     """Cover stand-in until the real covers (XboxUnity, through Aurora) are wired in."""
     pixmap = QPixmap(COVER)
     painter = QPainter(pixmap)
+    painter.scale(COVER.width() / COVER_LAYOUT.width(), COVER.height() / COVER_LAYOUT.height())
+    area = QRectF(0, 0, COVER_LAYOUT.width(), COVER_LAYOUT.height())
     hue = (title_id * 37) % 360
-    gradient = QLinearGradient(0, 0, 0, COVER.height())
+    gradient = QLinearGradient(0, 0, 0, COVER_LAYOUT.height())
     gradient.setColorAt(0, QColor.fromHsv(hue, 120, 90))
     gradient.setColorAt(1, QColor.fromHsv(hue, 160, 30))
-    painter.fillRect(pixmap.rect(), gradient)
-    painter.fillRect(0, 0, COVER.width(), 20, QColor("#5ea617"))
+    painter.fillRect(area, gradient)
+    painter.fillRect(0, 0, COVER_LAYOUT.width(), 20, QColor("#5ea617"))
     painter.setPen(QColor("white"))
     painter.setFont(QFont("Segoe UI", 8, QFont.Bold))
     painter.drawText(8, 14, "XBOX 360")
     if disc:
-        painter.drawText(pixmap.rect().adjusted(0, 3, -8, 0), Qt.AlignRight | Qt.AlignTop, disc)
+        painter.drawText(area.adjusted(0, 3, -8, 0), Qt.AlignRight | Qt.AlignTop, disc)
     painter.setFont(QFont("Segoe UI", 10, QFont.Bold))
-    painter.drawText(pixmap.rect().adjusted(8, 28, -8, -8), Qt.AlignCenter | Qt.TextWordWrap, name)
+    painter.drawText(area.adjusted(8, 28, -8, -8), Qt.AlignCenter | Qt.TextWordWrap, name)
     painter.end()
     return QIcon(pixmap)
