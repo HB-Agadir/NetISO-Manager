@@ -122,7 +122,7 @@ class ReportTests(unittest.TestCase):
 
 
 class ChecksTests(unittest.TestCase):
-    INI = ("[Plugins]\r\nplugin1 = Hdd:\\Apps\\NetISO.xex\r\n").encode("latin-1")
+    INI = ("[Plugins]\r\nplugin1 = Hdd:\\Apps\\NetISO360.xex\r\n").encode("latin-1")
 
     def run_with(self, files, network="Private", reachable=True, aurora=True, pc_ip="192.0.2.101"):
         class Ftp:
@@ -161,6 +161,13 @@ class ChecksTests(unittest.TestCase):
         results = self.run_with(self.good_files(), reachable=False)
         self.assertEqual(self.statuses(results)[-1], "fail")
         self.assertEqual(len(results), 3)
+
+    def test_old_setup_without_netiso360_is_a_warning_and_the_checks_go_on(self):
+        files = self.good_files()
+        files["/Hdd1/launch.ini"] = b"[Plugins]\r\nplugin1 = Hdd:\\Apps\\NetISO.xex\r\n"
+        statuses = self.statuses(self.run_with(files))
+        self.assertEqual(statuses.count("warn"), 1)
+        self.assertNotIn("fail", statuses)
 
     def test_plugin_not_registered(self):
         files = self.good_files()

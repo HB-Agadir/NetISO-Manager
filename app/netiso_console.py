@@ -23,8 +23,17 @@ XEX_HEADER_READ = 0x8000
 SCAN_DEPTH = 2
 LAUNCH_INI_PATHS = ("/Hdd1/launch.ini", "/Usb0/launch.ini", "/Usb1/launch.ini")
 DEFAULT_PLUGIN_PATH = "Hdd:\\Apps\\NetISO.xex"
-# The capture module (console_capture/, our own build): screenshot report, live view, live sound, clips.
-CAPTURE_PLUGIN_PATH = "Hdd:\\NetISO\\NetIsoCapture.xex"
+# NetISO360.xex (console_capture/, our own build) takes the one DashLaunch slot: it loads the NetISO.xex next to it,
+# unmodified, then runs the capture (screenshot report, live view, live sound, clips). 2.1.1 used two slots.
+COMBINED_NAME = "NetISO360.xex"
+OLD_CAPTURE_NAME = "NetIsoCapture.xex"
+
+
+def address_files(plugin_path):
+    """Where NetISO may read the PC address: next to NetISO.xex (loaded by DashLaunch itself) and
+    <drive root>\\netiso.xex.txt, its fallback. Loaded by NetISO360, NetISO asks DashLaunch for the
+    plugin being loaded, gets another path and ends on the fallback (seen on HB's console, 30 Nov 2026)."""
+    return [plugin_path + ".txt", "/" + plugin_path.strip("/").split("/", 1)[0] + "/netiso.xex.txt"]
 # Aurora's own folder is the FTP drive "Game" while Aurora is running.
 AURORA_CONTENT_DB = "/Game/Data/Databases/content.db"
 AURORA_SETTINGS_DB = "/Game/Data/Databases/settings.db"
@@ -326,6 +335,25 @@ def send_tile(ftp, remote_root, name, files):
         write_file(ftp, "%s/%s" % (tile_dir, filename), data)
 
 
+def send_one(settings, tile, stub):
+    """Sends one game's tile, touching no other tile (sync would remove the tiles not in its list)."""
+    remote_root = "/" + settings["remote_root"].strip("/")
+    tiles_scan_path(remote_root)
+    ftp = connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
+    try:
+        send_tile(ftp, remote_root, tile.name, netiso_iso.tile_files(
+            stub, tile, tr("console_no_server"),
+            netiso_iso.FAST_REQUEST_SIZE if settings.get("fast_read", True) else 0))
+        install_aurora_scripts(ftp, remote_root)
+    except (OSError, ftplib.Error) as error:
+        raise ConsoleError(tr("ftp_error", error=error))
+    finally:
+        try:
+            ftp.quit()
+        except (OSError, ftplib.Error):
+            pass
+
+
 def sync(settings, tiles, stub, log, pc_ip=None, address_fixed=None, pending_packages=None):
     """Brings the console's tiles in line with the PC's ISOs.
 
@@ -532,17 +560,10 @@ def ini_to_ftp_path(ini_path):
     raise ConsoleError(tr("unknown_device", path=ini_path))
 
 
-def plan_launch_ini(text, plugin_path=DEFAULT_PLUGIN_PATH):
-    """Finds where launch.ini loads the plugin named like plugin_path, or adds it to a free plugin slot.
-
-    Returns (plugin path as written in the file, new text or None when the
-    file already loads the plugin).
-    """
-    in_plugins = False
-    free = None
-    name = "\\" + plugin_path.replace("/", "\\").rsplit("\\", 1)[-1].lower()
-    lines = text.splitlines(keepends=True)
-    for number, line in enumerate(lines):
+def _plugin_slots(text):
+    """[(line number, slot match, kind)] for the [Plugins] lines; kind: "combined", "netiso", "capture", "free" or ""."""
+    in_plugins, slots = False, []
+    for number, line in enumerate(text.splitlines(keepends=True)):
         section = re.match(r"\s*\[(.+?)\]", line)
         if section:
             in_plugins = section.group(1).strip().lower() == "plugins"
@@ -550,20 +571,50 @@ def plan_launch_ini(text, plugin_path=DEFAULT_PLUGIN_PATH):
         slot = re.match(r"(\s*plugin\d\s*=)[ \t]*([^\r\n]*?)[ \t]*(\r?\n?)$", line, re.I)
         if not in_plugins or not slot:
             continue
-        value = slot.group(2)
-        if value.replace("/", "\\").lower().endswith(name):
-            return value, None
-        if not value and free is None:
-            free = (number, slot)
-    if free is None:
+        name = slot.group(2).replace("/", "\\").rsplit("\\", 1)[-1].lower()
+        kind = {COMBINED_NAME.lower(): "combined", "netiso.xex": "netiso",
+                OLD_CAPTURE_NAME.lower(): "capture"}.get(name, "free" if not slot.group(2) else "")
+        slots.append((number, slot, kind))
+    return slots
+
+
+def loads_netiso(text):
+    """True when launch.ini loads NetISO, itself (2.1.0 and before) or through NetISO360.xex."""
+    return any(kind in ("combined", "netiso") for _n, _s, kind in _plugin_slots(text))
+
+
+def plan_launch_ini(text, plugin_path=DEFAULT_PLUGIN_PATH):
+    """Plans launch.ini with one slot for NetISO360.xex and no other NetISO or NetIsoCapture line.
+
+    NetISO360.xex goes in the folder of the NetISO.xex launch.ini already loads (its slot is reused), else in
+    plugin_path's folder, in the old capture module's slot or the first free one. Returns (path of the NetISO.xex
+    that gets loaded, as launch.ini's device path; new text or None when the file is already like that).
+    """
+    slots = _plugin_slots(text)
+    by_kind = lambda kind: [s for s in slots if s[2] == kind]
+    target = (by_kind("combined") or by_kind("netiso") or by_kind("capture") or by_kind("free") or [None])[0]
+    if target is None:
         raise ConsoleError(tr("no_plugin_slot"))
-    number, slot = free
-    lines[number] = "%s %s%s" % (slot.group(1), plugin_path, slot.group(3) or "\r\n")
-    return plugin_path, "".join(lines)
+    number, slot, kind = target
+    value = slot.group(2) if kind in ("combined", "netiso") else plugin_path
+    folder = value.replace("/", "\\").rsplit("\\", 1)[0]
+    lines = text.splitlines(keepends=True)
+    changes = {}
+    if kind != "combined":
+        changes[number] = folder + "\\" + COMBINED_NAME
+    for other, other_slot, other_kind in slots:   # NetISO loaded twice, or the 2.1.1 module, would clash with NetISO360
+        if other != number and other_kind in ("combined", "netiso", "capture"):
+            changes[other] = ""
+    if not changes:
+        return folder + "\\NetISO.xex", None
+    for line_number, new_value in changes.items():
+        match = next(s for n, s, _k in slots if n == line_number)
+        lines[line_number] = "%s %s%s" % (match.group(1), new_value, match.group(3) or "\r\n")
+    return folder + "\\NetISO.xex", "".join(lines)
 
 
 def bundled_plugin(name="NetISO.xex"):
-    """Path of a plugin shipped with the app (NetISO.xex, NetIsoCapture.xex), or None."""
+    """Path of a plugin shipped with the app (NetISO.xex, NetISO360.xex), or None."""
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     path = os.path.join(base, "plugin", name)
     return path if os.path.isfile(path) else None
@@ -770,20 +821,21 @@ def check_pc_address(ftp, pc_ip, log):
     if ini is None:
         return None
     try:
-        plugin_ini_path, new_text = plan_launch_ini(ini.decode("latin-1"))
+        plugin_ini_path, _new_text = plan_launch_ini(ini.decode("latin-1"))
     except ConsoleError:
         return None
-    if new_text is not None:
+    if not loads_netiso(ini.decode("latin-1")):
         return None                      # not installed: the setup button handles that
     plugin_path = ini_to_ftp_path(plugin_ini_path)
     folder, filename = plugin_path.rsplit("/", 1)
     if filename.lower() not in {n.lower() for n, d in list_dir(ftp, folder) if not d}:
         return None
-    current = read_file(ftp, plugin_path + ".txt")
-    old = current.decode("latin-1").strip() if current is not None else ""
-    if old == pc_ip:
+    current = [read_file(ftp, path) for path in address_files(plugin_path)]
+    old = current[0].decode("latin-1").strip() if current[0] is not None else ""
+    if all(data is not None and data.decode("latin-1").strip() == pc_ip for data in current):
         return None
-    write_file(ftp, plugin_path + ".txt", pc_ip.encode("ascii"))
+    for path in address_files(plugin_path):
+        write_file(ftp, path, pc_ip.encode("ascii"))
     log(tr("address_fixed_log", old=old or "-", ip=pc_ip, path=plugin_ini_path + ".txt"))
     return old
 
@@ -805,36 +857,29 @@ def fix_pc_address(settings, pc_ip, log):
             pass
 
 
-def _install_capture(ftp, ini_text, log):
-    """Uploads the shipped capture module when the console's copy differs, and gives it a plugin slot.
-    Returns launch.ini's new text, or None when unchanged. No free slot only costs the capture features."""
-    module = bundled_plugin("NetIsoCapture.xex")
+def _install_combined(ftp, folder, ini_folder, log):
+    """Uploads the shipped NetISO360.xex next to NetISO.xex when the console's copy differs. True when uploaded."""
+    module = bundled_plugin(COMBINED_NAME)
     if not module:
-        return None
+        raise PluginMissing(tr("plugin_missing", path=ini_folder + "\\" + COMBINED_NAME))
     with open(module, "rb") as f:
         data = f.read()
-    try:
-        ini_path, new_text = plan_launch_ini(ini_text, CAPTURE_PLUGIN_PATH)
-    except ConsoleError:
-        log(tr("capture_no_slot"))
-        return None
-    path = ini_to_ftp_path(ini_path)
-    folder, filename = path.rsplit("/", 1)
-    present = {n.lower() for n, d in list_dir(ftp, folder) if not d} if new_text is None else set()
-    if filename.lower() not in present or read_file(ftp, path) != data:
-        _ensure_dir(ftp, folder)
-        write_file(ftp, path, data)
-        log(tr("plugin_uploaded", path=ini_path))
-    return new_text
+    path = folder + "/" + COMBINED_NAME
+    if read_file(ftp, path) == data:
+        return False
+    write_file(ftp, path, data)
+    log(tr("plugin_uploaded", path=ini_folder + "\\" + COMBINED_NAME))
+    return True
 
 
 def setup_console(settings, pc_ip, plugin_file, log):
-    """Makes the console load NetISO.xex and point it at this PC, and load the capture module.
+    """Makes the console load NetISO360.xex, which loads NetISO.xex and the capture, and points NetISO at this PC.
 
-    Uploads the plugin when it is missing (the copy shipped with the app, or
-    plugin_file when given), writes the PC address next to it, and registers
-    the plugin in launch.ini after saving a backup. A plugin already on the
-    console is left in place. Returns True when launch.ini was changed.
+    Uploads NetISO.xex when it is missing (the copy shipped with the app, or
+    plugin_file when given) and NetISO360.xex next to it when it differs, writes
+    the PC address, and gives NetISO360.xex the one plugin slot in launch.ini after
+    saving a backup. A NetISO.xex already on the console is left in place. Returns
+    True when the console must restart (launch.ini or NetISO360.xex changed).
     """
     ftp = connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
     try:
@@ -863,14 +908,15 @@ def setup_console(settings, pc_ip, plugin_file, log):
             data = read_file(ftp, plugin_path) or b""
         if not is_known_plugin(data):
             log(tr("plugin_other_version", path=plugin_ini_path))
-        write_file(ftp, plugin_path + ".txt", pc_ip.encode("ascii"))
+        for path in address_files(plugin_path):
+            write_file(ftp, path, pc_ip.encode("ascii"))
         log(tr("address_written", path=plugin_ini_path + ".txt", ip=pc_ip))
-        new_text = _install_capture(ftp, new_text if new_text is not None else ini.decode("latin-1"), log) or new_text
+        module_uploaded = _install_combined(ftp, folder, plugin_ini_path.rsplit("\\", 1)[0], log)
         if new_text is not None:
             write_file(ftp, ini_path + ".netiso.bak", ini)
             write_file(ftp, ini_path, new_text.encode("latin-1"))
             log(tr("ini_updated", path=ini_path))
-        return new_text is not None
+        return new_text is not None or module_uploaded   # a new module only loads at the next console start
     except (OSError, ftplib.Error) as error:
         raise ConsoleError(tr("ftp_error", error=error))
     finally:

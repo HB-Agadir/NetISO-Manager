@@ -88,6 +88,37 @@ class ClipTests(unittest.TestCase):
         self.assertEqual(movi[offset + 4:offset + 6], b"\xff\xd8")   # JPEG start of image
         self.assertEqual(movi[offset + 4 + size - 2:offset + 4 + size], b"\xff\xd9")
 
+    @unittest.skipIf(PySide6 is None, "PySide6 not installed")
+    def test_a_rgb565_clip_from_the_console_keeps_its_colours(self):
+        from PySide6.QtGui import QImage
+        row = struct.pack(">H", 0xF800) * (W // 2) + struct.pack(">H", 0x001F) * (W // 2)   # left half red, right half blue
+        clip.write_clip(self.path, W, H, W * 2, [(0, row * H), (100, row * H)], fmt="565", linear=True)
+        avi = os.path.join(self.dir.name, "a.avi")
+        self.assertEqual(clip.convert(self.path, avi, step=1, workers=1), 2)
+        movi = riff_chunks(open(avi, "rb").read())[b"movi"]
+        size = struct.unpack("<I", movi[4:8])[0]   # first chunk: "00dc", size, JPEG
+        image = QImage.fromData(movi[8:8 + size], "JPEG")
+        self.assertEqual((image.width(), image.height()), (W, H))
+        red, blue = image.pixelColor(W // 4, H // 2), image.pixelColor(3 * W // 4, H // 2)
+        self.assertGreater(red.red(), 200)
+        self.assertLess(red.blue(), 60)
+        self.assertGreater(blue.blue(), 200)
+        self.assertLess(blue.red(), 60)
+
+    @unittest.skipIf(PySide6 is None, "PySide6 not installed")
+    def test_a_long_clip_is_read_in_batches_and_the_bar_ends_full(self):
+        data = frame("8888", True)
+        clip.write_clip(self.path, W, H, W * 4, [(i * 100, data) for i in range(7)], spare=(8 + len(data)) * 5)
+        avi, seen = os.path.join(self.dir.name, "a.avi"), []
+        old, clip.BATCH = clip.BATCH, 3
+        try:
+            self.assertEqual(clip.convert(self.path, avi, step=2, workers=1, progress=lambda d, t: seen.append((d, t))), 7)
+        finally:
+            clip.BATCH = old
+        self.assertEqual(seen[-1], (7, 7))   # the allocated room after the last frame does not leave the bar short
+        avih = struct.unpack("<14I", riff_chunks(open(avi, "rb").read())[b"hdrl"][8:64])
+        self.assertEqual((avih[0], avih[4]), (100000, 7))
+
 
 class FakeFtp:
     """Serves one clip, and its sound file when given: just what pull_clips calls."""
@@ -194,6 +225,14 @@ class PullTests(unittest.TestCase):
         self.assertIn("audio=0", text)
         self.assertIn("max_seconds=60", text)
         self.assertIn("audio=1", clip.settings_text("high", True))
+        self.assertIn("drive=hdd", text)
+
+    def test_long_clips_to_usb_and_out_of_range_values(self):
+        text = clip.settings_text("light", False, 1800, "usb")
+        self.assertIn("max_seconds=1800", text)
+        self.assertIn("drive=usb", text)
+        self.assertIn("max_seconds=3600", clip.settings_text("light", False, 99999))   # the module's own ceiling
+        self.assertIn("drive=hdd", clip.settings_text("light", False, 60, "Usb0:"))     # never a path from the settings file
 
 
 if __name__ == "__main__":

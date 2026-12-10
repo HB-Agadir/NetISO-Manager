@@ -1,5 +1,52 @@
 # Changelog
 
+## 2.1.2
+
+Tested on a real console (RGH, Aurora 0.7b.2) unless marked otherwise.
+
+### XBLA games from the PC
+
+- **Play XBLA games from the PC, nothing installed on the console.** The app finds XBLA packages in your folders (also under `<TitleID>\000D0000`), names them from the package, and serves them to NetISO like a disc. The game is read from the package as the console asks for it: nothing is extracted on the PC and nothing is copied to the console's hard disk. Tested with Braid and Shadow Complex.
+
+### Install a game on the console
+
+- **Install on the console (GOD):** right-click a game, "Install on the console (GOD)". The ISO is converted to Games on Demand while it is sent over FTP, with no temporary file on the PC. Each part is checked (CRC32) once on the console, then Aurora is asked to scan. The game goes under your first console game folder (`Hdd1:\Games\<game>` by default). The app checks the free space first and shows the size and the time it will take. Tested with Superstars V8 Racing: 3.4 GB in about 8 minutes (7.6 MB/s), launched from Aurora. The conversion follows iso2god-rs (MIT); its header template and licence ship in `plugin\`.
+
+### Games window
+
+- **Carousel view** next to List and Tiles: the chosen cover big in the middle, its neighbours turned towards it. Mouse wheel, arrow keys or a click to move.
+- **Send one game's tile:** right-click a game, "Send the tile to the console". Only that tile is sent, the others are not touched.
+
+### Tools
+
+- **Console plugins and apps:** a new Tools button lists the DashLaunch plugins from `launch.ini` (loaded or not, file present or missing) and the apps Aurora knows, such as X360Remap Studio.
+
+### Console module
+
+- **NetISO360 takes one DashLaunch slot:** it loads `NetISO.xex` (unmodified) next to itself, then the capture module. The setup test warns about the old two-slot layout.
+- The PC address is also written to `netiso.xex.txt`, the file NetISO reads when NetISO360 loads it.
+- The setup asks for a console restart when only the capture module was replaced.
+
+### Clips
+
+These should work but were not all checked on a console:
+
+- Clips up to 30 minutes, to the console's hard disk or a USB drive. The file stays under 3.75 GB and within the free space.
+- Clips recorded in RGB565 and converted on the console: half the size, about 38 minutes per 4 GB file in Light.
+- Frames up to 1280x720 are accepted (Splatterhouse draws 1024x720).
+- Colours: clips and the live view now use the screen's own byte order. Spec Ops: The Line clips came out yellow-green before.
+
+### Fixes
+
+- **Free space on the console was always "unknown":** the console replies to the free-space request on several lines and the app only read one line. The cleaning tool and the GOD install now get the real figure.
+
+### Known issues
+
+- XBLA: only Braid and Shadow Complex were tried. A game that needs its DLC or title update installed on the console may not find them when it is launched from the PC.
+- XBLA packages are read without checking their hashes. A damaged package gives bad data rather than a clear error.
+- GOD install: multi-disc games, XGD3 games (Gears of War 3 and Forza Horizon have "Dirty Disc" reports as GOD elsewhere) and installing to a USB drive were not tried. An interrupted install leaves parts on the console: install again and they are overwritten.
+- Clips to USB: not checked on a console yet.
+
 ## 2.1.1
 
 - **The capture module ships with the app.** "Install the plugin on the console" now also copies `NetIsoCapture.xex` to `Hdd:\NetISO` and gives it a free DashLaunch plugin slot, or says when none is left. Screenshot, live view, live sound and clips need it, and xbdm on the console. Restart the console after the setup.

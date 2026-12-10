@@ -289,6 +289,105 @@ def read_usage(ftp):
     return game_usage(content, settings)
 
 
+# ---- apps and plugins
+
+# DashLaunch reads launch.ini from USB before the hard disk (XboxUnity Homebrew Store source).
+LAUNCH_INI_ORDER = ("/Usb0/launch.ini", "/Usb1/launch.ini", "/Usb2/launch.ini", "/Hdd1/launch.ini")
+# Aurora's ContentGroup: 1 Xbox 360, 2 XBLA, 4 Xbox classic (a content.db on GitHub). On HB's console (2026-12-09)
+# group 5 held both the NetISO tiles and the "Applications" scan paths, so the tiles folder is left out by name.
+GAME_GROUPS = {1, 2, 4}
+APP_WORDS = ("app", "homebrew", "emulat", "tool", "util")
+
+
+def plugin_lines(text):
+    """[(slot, DashLaunch path)] of the filled [Plugins] lines of launch.ini."""
+    return [(slot.group(1).split("=")[0].strip(), slot.group(2))
+            for _n, slot, _kind in netiso_console._plugin_slots(text) if slot.group(2)]
+
+
+def apps_from_db(content_db, settings_db, skip_folder="\\NetISO"):
+    """Aurora's entries that are not games: [{"title", "title_id", "folder", "executable", "drive"}], by title."""
+    content, content_path = _open_db(content_db)
+    settings, settings_path = _open_db(settings_db)
+    try:
+        drives = {row[0]: row[1] for row in content.execute("SELECT DeviceId, DeviceName FROM MountedDevices")}
+        columns = {row[1] for row in settings.execute("PRAGMA table_info(ScanPaths)")}
+        script = "ScriptData" if "ScriptData" in columns else "''"
+        scans = {row[0]: (drives.get(row[1], "?"), (row[2] or "").lower())
+                 for row in settings.execute("SELECT Id, DeviceId, %s FROM ScanPaths" % script)}
+        apps = []
+        skip = skip_folder.lower().rstrip("\\") + "\\"
+        for title, title_id, folder, executable, scan_id, group in content.execute(
+                "SELECT TitleName, TitleId, Directory, Executable, ScanPathId, ContentGroup FROM ContentItems"):
+            drive, kind = scans.get(scan_id, ("?", ""))
+            if not any(word in kind for word in APP_WORDS) and (group in GAME_GROUPS
+                                                                 or (folder or "").lower().startswith(skip)):
+                continue
+            apps.append({"title": title or executable, "title_id": (title_id or 0) & 0xFFFFFFFF, "folder": folder,
+                         "executable": executable, "drive": drive})
+    finally:
+        content.close()
+        settings.close()
+        os.remove(content_path)
+        os.remove(settings_path)
+    return sorted(apps, key=lambda a: (a["title"] or "").lower())
+
+
+def loaded_modules(host):
+    """Lower-case names of the modules running on the console (xbdm "modules"), None when xbdm does not answer."""
+    import re
+    import netiso_xbdm
+    try:
+        with netiso_xbdm.Xbdm(host, timeout=3) as xbdm:
+            xbdm._send("modules")
+            xbdm._expect("202")
+            names = set()
+            while True:
+                line = xbdm._line()
+                if line == ".":
+                    return names
+                found = re.search(r'name="([^"]*)"', line)
+                if found:
+                    names.add(found.group(1).lower())
+    except (OSError, netiso_xbdm.XbdmError):
+        return None
+
+
+def _exists(ftp, path):
+    folder, name = path.rsplit("/", 1)
+    return any(entry.lower() == name.lower() for entry, _is_dir in netiso_console.list_dir(ftp, folder or "/"))
+
+
+def console_apps(ftp, loaded=None, skip_folder="\\NetISO"):
+    """What the running Aurora shows of the console's plugins and applications.
+
+    Returns (launch.ini path or None, plugins, apps). plugins: [{"slot", "path", "name", "present", "loaded"}];
+    present is None when the path's drive is unknown, loaded None when xbdm said nothing (loaded_modules).
+    """
+    ini_path, plugins = None, []
+    for path in LAUNCH_INI_ORDER:
+        if not _exists(ftp, path):   # Aurora's FTP hangs on RETR of a missing file (seen on Usb0, 2026-12-09)
+            continue
+        text = netiso_console.read_file(ftp, path)
+        if text is not None:
+            ini_path = path
+            break
+    if ini_path:
+        for slot, path in plugin_lines(text.decode("utf-8", "replace")):
+            name = path.replace("/", "\\").rsplit("\\", 1)[-1]
+            try:
+                present = _exists(ftp, netiso_console.ini_to_ftp_path(path))
+            except netiso_console.ConsoleError:
+                present = None
+            plugins.append({"slot": slot, "path": path, "name": name, "present": present,
+                            "loaded": None if loaded is None else name.lower() in loaded})
+    content = netiso_console.read_file(ftp, netiso_console.AURORA_CONTENT_DB)
+    settings = netiso_console.read_file(ftp, netiso_console.AURORA_SETTINGS_DB)
+    if content is None or settings is None:
+        raise TransferError(tr("aurora_db_missing"))
+    return ini_path, plugins, apps_from_db(content, settings, skip_folder)
+
+
 # ---- covers
 
 def cover_urls(cover_info):

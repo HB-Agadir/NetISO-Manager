@@ -151,6 +151,35 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(games[0]["drive"], "Hdd1")
 
 
+class AppsTests(UsageTests):
+    def test_apps_are_entries_outside_game_groups_or_in_app_scan_paths(self):
+        content = sqlite3.connect(":memory:")
+        content.executescript("""
+            CREATE TABLE MountedDevices (DeviceId, DeviceName, VirtualRoot, MountPoint);
+            CREATE TABLE ContentItems (Id, TitleName, TitleId, Directory, Executable, ScanPathId, ContentGroup);
+            INSERT INTO MountedDevices VALUES ('DEV1', 'Hdd1', '', 'Hdd1:');
+            INSERT INTO ContentItems VALUES (1, 'Halo 3', 1297287142, '\\Games\\Halo 3', 'default.xex', 1, 1);
+            INSERT INTO ContentItems VALUES (2, 'XeXMenu', 0, '\\Apps\\XeXMenu', 'default.xex', 2, 1);
+            INSERT INTO ContentItems VALUES (3, 'X360Remap Studio', 0, '\\Games\\Studio', 'studio.xex', 1, 5);
+            INSERT INTO ContentItems VALUES (4, 'Pac-Man CE', 1480657236, '\\Games\\Arcade', 'x.xex', 1, 2);
+        """)
+        settings = sqlite3.connect(":memory:")
+        settings.executescript("""
+            CREATE TABLE ScanPaths (Id, Path, DeviceId, Depth, ScriptData, OptionsFlag);
+            INSERT INTO ScanPaths VALUES (1, '\\Games', 'DEV1', 2, 'Games', 0);
+            INSERT INTO ScanPaths VALUES (2, '\\Apps', 'DEV1', 2, 'Applications', 0);
+        """)
+        apps = k.apps_from_db(self.dump(content), self.dump(settings))
+        self.assertEqual([a["title"] for a in apps], ["X360Remap Studio", "XeXMenu"])
+        self.assertEqual(apps[0]["drive"], "Hdd1")
+
+    def test_plugin_lines_keep_filled_slots_only(self):
+        text = "[Paths]\nDefault = Hdd:\\Aurora.xex\n[Plugins]\nplugin1 = Usb:\\X360Remap.xex\nplugin2 = \n" \
+               "plugin3 = Hdd:\\Apps\\NetISO360.xex\n[Settings]\nplugin4 = Hdd:\\not_a_plugin.xex\n"
+        self.assertEqual(k.plugin_lines(text), [("plugin1", "Usb:\\X360Remap.xex"),
+                                                ("plugin3", "Hdd:\\Apps\\NetISO360.xex")])
+
+
 class CoverTests(unittest.TestCase):
     def test_official_covers_first(self):
         info = json.dumps([

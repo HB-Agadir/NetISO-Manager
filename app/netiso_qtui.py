@@ -8,7 +8,10 @@ Windows (Segoe Fluent Icons): nothing to download, no brand logo.
 import os
 import sys
 
-from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, QTimer
+import shiboken6
+
+from PySide6.QtCore import (QByteArray, QEasingCurve, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation,
+                            Signal)
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QListWidget, QPushButton, QScrollArea,
@@ -305,6 +308,178 @@ class CoverGrid(QListWidget):
                 self.on_zoom(width)
             return
         super().wheelEvent(event)
+
+
+class CoverCarousel(QWidget):
+    """The games as a carousel: the chosen cover big in the middle, its neighbours smaller and
+    turned towards it, with a reflection. It draws the items of a CoverGrid, so the covers, the
+    search filter and the chosen game stay the grid's; picking here sets the grid's current row."""
+
+    menu_requested = Signal(int, QPoint)   # row, global position
+
+    def __init__(self, source):
+        super().__init__()
+        self.source = source
+        self.pos = 0.0                       # position along the visible covers, animated
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMinimumHeight(260)
+        self.anim = QVariantAnimation(self, duration=260, easingCurve=QEasingCurve.OutCubic)
+        self.anim.valueChanged.connect(self._moved)
+        # bound methods, not lambdas: Qt drops them when this widget is deleted (the window is rebuilt on a language change)
+        source.selectionModel().currentRowChanged.connect(self._follow)
+        model = source.model()
+        for signal in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.modelReset):
+            signal.connect(self._reset)
+
+    def _follow(self, *_):
+        self.sync()
+
+    def _reset(self, *_):
+        self.sync(animate=False)
+
+    def _visible(self):
+        if not shiboken6.isValid(self.source):   # the model still talks while the grid is being deleted
+            return []
+        return [r for r in range(self.source.count()) if not self.source.item(r).isHidden()]
+
+    def _moved(self, value):
+        self.pos = value
+        self.update()
+
+    def sync(self, animate=True):
+        """Follows the grid's current row (call it after the filter changes too)."""
+        rows = self._visible()
+        if not rows:
+            self.update()
+            return
+        current = self.source.currentRow()
+        target = min(range(len(rows)), key=lambda i: abs(rows[i] - current))
+        self.anim.stop()
+        if animate and self.isVisible() and abs(target - self.pos) < 30:
+            self.anim.setStartValue(float(self.pos))
+            self.anim.setEndValue(float(target))
+            self.anim.start()
+        else:
+            self._moved(float(target))
+
+    def step(self, delta):
+        rows = self._visible()
+        if rows:
+            index = max(0, min(len(rows) - 1, round(self.anim.endValue() if self.anim.state() == QVariantAnimation.Running else self.pos) + delta))
+            self.source.setCurrentRow(rows[index])
+
+    def _cover_height(self):
+        return max(120.0, min(self.height() * 0.68, self.width() * 0.26 * COVER.height() / COVER.width()))
+
+    def _layout(self, d):
+        """Centre x, scale, turn angle and opacity of the cover d places from the middle."""
+        h = self._cover_height()
+        w = h * COVER.width() / COVER.height()
+        near = max(-1.0, min(1.0, d))
+        x = self.width() / 2 + w * (0.78 * near + 0.42 * (d - near))
+        return x, 1 / (1 + 0.28 * abs(d)), -48 * near, max(0.0, 1 - 0.2 * abs(d))
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        rows = self._visible()
+        if not rows:
+            return
+        h = self._cover_height()
+        w = h * COVER.width() / COVER.height()
+        top = (self.height() - h) * 0.32
+        reach = int(self.width() / (w * 0.42)) // 2 + 2
+        centre = round(self.pos)
+        near = [i for i in range(centre - reach, centre + reach + 1) if 0 <= i < len(rows)]
+        for i in sorted(near, key=lambda i: -abs(i - self.pos)):
+            x, scale, angle, opacity = self._layout(i - self.pos)
+            if opacity <= 0:
+                continue
+            item = self.source.item(rows[i])
+            pixmap = item.icon().pixmap(COVER)
+            cw, ch = w * scale, h * scale
+            turn = QTransform().translate(x, top + h / 2).rotate(angle, Qt.YAxis).translate(-cw / 2, -ch / 2)
+            p.save()
+            p.setTransform(turn)
+            p.setOpacity(opacity)
+            target = QRectF(0, 0, cw, ch)
+            p.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+            p.setOpacity(opacity * 0.28)              # reflection on the floor, fading out
+            p.drawPixmap(QRectF(0, ch + 4, cw, ch * 0.35), self._reflection(pixmap), QRectF(0, 0, pixmap.width(), pixmap.height() * 0.35))
+            if i == centre and abs(i - self.pos) < 0.5:
+                p.setOpacity(1)
+                for width, alpha in ((6, 40), (2.5, 120), (1.2, 255)):
+                    p.setPen(QPen(QColor(120, 237, 32, alpha), width))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawRoundedRect(target.adjusted(-1, -1, 1, 1), 4, 4)
+            p.restore()
+        item = self.source.item(rows[max(0, min(len(rows) - 1, centre))])
+        title = QFont(self.font())
+        title.setPointSizeF(title.pointSizeF() * 1.35)
+        title.setBold(True)
+        p.setFont(title)
+        p.setPen(QColor("#edf1f2"))
+        below = min(top + h + h * 0.36, self.height() - 52)   # under the reflection when there is room
+        p.drawText(QRectF(0, below, self.width(), 30), Qt.AlignCenter, item.text())
+        p.setFont(self.font())
+        p.setPen(QColor("#8c979a"))
+        p.drawText(QRectF(0, below + 28, self.width(), 22), Qt.AlignCenter, "%d / %d" % (centre + 1, len(rows)))
+
+    @staticmethod
+    def _reflection(pixmap):
+        """The cover upside down, its alpha fading towards the bottom."""
+        flipped = pixmap.transformed(QTransform().scale(1, -1))
+        fade = QPixmap(flipped.size())
+        fade.fill(Qt.transparent)
+        p = QPainter(fade)
+        p.drawPixmap(0, 0, flipped)
+        p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+        gradient = QLinearGradient(0, 0, 0, flipped.height() * 0.35)
+        gradient.setColorAt(0, QColor(0, 0, 0, 255))
+        gradient.setColorAt(1, QColor(0, 0, 0, 0))
+        p.fillRect(fade.rect(), gradient)
+        p.end()
+        return fade
+
+    def _row_at(self, point):
+        """The visible cover under a point, nearest the front first."""
+        rows = self._visible()
+        h = self._cover_height()
+        w = h * COVER.width() / COVER.height()
+        top = (self.height() - h) * 0.32
+        for i in sorted(range(len(rows)), key=lambda i: abs(i - self.pos)):
+            x, scale, _angle, opacity = self._layout(i - self.pos)
+            if opacity > 0 and abs(point.x() - x) < w * scale / 2 and abs(point.y() - top - h / 2) < h * scale / 2:
+                return rows[i]
+        return -1
+
+    def mousePressEvent(self, event):
+        row = self._row_at(event.position())
+        if row >= 0:
+            self.source.setCurrentRow(row)
+        self.setFocus()
+
+    def contextMenuEvent(self, event):
+        row = self._row_at(QPointF(event.pos()))
+        if row >= 0:
+            self.source.setCurrentRow(row)
+            self.menu_requested.emit(row, event.globalPos())
+
+    def wheelEvent(self, event):
+        self.step(-1 if event.angleDelta().y() > 0 or event.angleDelta().x() > 0 else 1)
+
+    def keyPressEvent(self, event):
+        moves = {Qt.Key_Left: -1, Qt.Key_Right: 1, Qt.Key_PageUp: -5, Qt.Key_PageDown: 5,
+                 Qt.Key_Home: -10 ** 6, Qt.Key_End: 10 ** 6}
+        if event.key() in moves:
+            self.step(moves[event.key()])
+        else:
+            super().keyPressEvent(event)
+
+    def showEvent(self, event):
+        self.sync(animate=False)
+        super().showEvent(event)
 
 
 class Panel(QFrame):

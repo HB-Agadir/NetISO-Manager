@@ -72,6 +72,11 @@ class FakeXbdm:
                 conn.sendall(b"202- multiline response follows\r\n" + body + b".\r\n")
             elif text.startswith("drivefreespace"):
                 free = getattr(self, "free", 5_000_000_000)
+                if getattr(self, "multiline", False):    # what HB's console answers
+                    conn.sendall(("202- multiline response follows\r\nfreetocallerlo=0x%x freetocallerhi=0x%x "
+                                  "totalfreebyteslo=0x%x totalfreebyteshi=0x%x\r\n.\r\n"
+                                  % (free & 0xFFFFFFFF, free >> 32, free & 0xFFFFFFFF, free >> 32)).encode())
+                    continue
                 conn.sendall(("200- totalbyteslo=0x1 totalbyteshi=0x1 totalfreebyteslo=0x%x totalfreebyteshi=0x%x freebyteslo=0x%x freebyteshi=0x%x\r\n"
                               % (free & 0xFFFFFFFF, free >> 32, free & 0xFFFFFFFF, free >> 32)).encode())
             elif text.startswith("delete"):
@@ -98,6 +103,12 @@ class XbdmTests(unittest.TestCase):
             x.delete(r"HDD:\NetISO\a.txt")
             with self.assertRaises(netiso_xbdm.XbdmError):
                 x.get_file(r"HDD:\NetISO\a.txt")
+
+    def test_free_space_in_one_or_several_lines(self):
+        self.fake.free = 10_790_000_000
+        self.assertEqual(netiso_xbdm.drive_free("127.0.0.1"), 10_790_000_000)
+        self.fake.multiline = True
+        self.assertEqual(netiso_xbdm.drive_free("127.0.0.1"), 10_790_000_000)
 
     def test_unreachable_console_is_an_xbdm_error(self):
         self.fake.close()

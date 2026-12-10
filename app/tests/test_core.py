@@ -385,14 +385,40 @@ class LaunchIniTests(unittest.TestCase):
            "[Plugins]\r\nplugin1 = Hdd:\\X360Remap.xex\r\nplugin2 = \r\nplugin3 =\r\n"
            "[Settings]\r\nnxemini = true\r\n")
 
-    def test_adds_the_plugin_to_the_first_free_slot_and_touches_nothing_else(self):
+    def test_adds_netiso360_to_the_first_free_slot_and_touches_nothing_else(self):
         path, text = netiso_console.plan_launch_ini(self.INI)
-        self.assertEqual(path, "Hdd:\\Apps\\NetISO.xex")
-        self.assertEqual(text, self.INI.replace("plugin2 = \r\n", "plugin2 = Hdd:\\Apps\\NetISO.xex\r\n"))
+        self.assertEqual(path, "Hdd:\\Apps\\NetISO.xex")                    # loaded by NetISO360, next to it
+        self.assertEqual(text, self.INI.replace("plugin2 = \r\n", "plugin2 = Hdd:\\Apps\\NetISO360.xex\r\n"))
+        self.assertEqual(netiso_console.plan_launch_ini(text), (path, None))
+        self.assertTrue(netiso_console.loads_netiso(text))
+        self.assertFalse(netiso_console.loads_netiso(self.INI))
 
-    def test_leaves_a_file_that_already_loads_the_plugin(self):
+    def test_an_old_netiso_line_becomes_netiso360_in_the_same_folder(self):
         ini = self.INI.replace("plugin3 =", "plugin3 = Usb:\\plug\\netiso.XEX")
-        self.assertEqual(netiso_console.plan_launch_ini(ini), ("Usb:\\plug\\netiso.XEX", None))
+        self.assertTrue(netiso_console.loads_netiso(ini))
+        path, text = netiso_console.plan_launch_ini(ini)
+        self.assertEqual(path, "Usb:\\plug\\NetISO.xex")
+        self.assertIn("plugin3 = Usb:\\plug\\NetISO360.xex\r\n", text)
+        self.assertIn("plugin2 = \r\n", text)                               # the free slot stays free
+
+    def test_hb_2_1_1_setup_ends_with_one_slot(self):
+        ini = self.INI.replace("plugin2 = ", "plugin2 = Hdd:\\Apps\\NetISO.xex").replace(
+            "plugin3 =", "plugin3 = Hdd:\\NetISO\\NetIsoCapture.xex")
+        path, text = netiso_console.plan_launch_ini(ini)
+        self.assertEqual(path, "Hdd:\\Apps\\NetISO.xex")
+        self.assertIn("plugin2 = Hdd:\\Apps\\NetISO360.xex\r\nplugin3 = \r\n", text)
+        self.assertIn("plugin1 = Hdd:\\X360Remap.xex\r\n", text)
+
+    def test_netiso_loaded_twice_is_cleaned(self):
+        ini = self.INI.replace("plugin2 = ", "plugin2 = Hdd:\\Apps\\NetISO360.xex").replace(
+            "plugin3 =", "plugin3 = Hdd:\\Apps\\NetISO.xex")
+        path, text = netiso_console.plan_launch_ini(ini)
+        self.assertIn("plugin2 = Hdd:\\Apps\\NetISO360.xex\r\nplugin3 = \r\n", text)
+
+    def test_the_old_capture_slot_is_reused_when_nothing_else_is_free(self):
+        ini = self.INI.replace("plugin2 = ", "plugin2 = Hdd:\\a.xex").replace(
+            "plugin3 =", "plugin3 = Hdd:\\NetISO\\NetIsoCapture.xex")
+        self.assertIn("plugin3 = Hdd:\\Apps\\NetISO360.xex\r\n", netiso_console.plan_launch_ini(ini)[1])
 
     def test_fails_when_every_slot_is_taken(self):
         ini = self.INI.replace("plugin2 = ", "plugin2 = Hdd:\\a.xex").replace(
@@ -400,34 +426,8 @@ class LaunchIniTests(unittest.TestCase):
         with self.assertRaises(netiso_console.ConsoleError):
             netiso_console.plan_launch_ini(ini)
 
-    def test_the_capture_module_gets_its_own_slot_next_to_netiso(self):
-        _path, text = netiso_console.plan_launch_ini(self.INI)
-        path, text = netiso_console.plan_launch_ini(text, netiso_console.CAPTURE_PLUGIN_PATH)
-        self.assertEqual(path, "Hdd:\\NetISO\\NetIsoCapture.xex")
-        self.assertIn("plugin2 = Hdd:\\Apps\\NetISO.xex\r\nplugin3 = Hdd:\\NetISO\\NetIsoCapture.xex\r\n", text)
-        self.assertEqual(netiso_console.plan_launch_ini(text, netiso_console.CAPTURE_PLUGIN_PATH)[1], None)
-        self.assertEqual(netiso_console.plan_launch_ini(text)[1], None)   # NetISO.xex is not taken for the module
-
-    def test_capture_module_is_shipped_and_uploaded_when_the_console_copy_differs(self):
-        module = netiso_console.bundled_plugin("NetIsoCapture.xex")
-        self.assertTrue(module)
-        files, logs = {"/Hdd1/NetISO/NetIsoCapture.xex": b"old build"}, []
-        saved = {name: getattr(netiso_console, name) for name in ("list_dir", "read_file", "write_file", "_ensure_dir")}
-        netiso_console.list_dir = lambda ftp, folder: [(p.rsplit("/", 1)[1], False) for p in files if p.startswith(folder + "/")]
-        netiso_console.read_file = lambda ftp, path: files.get(path)
-        netiso_console.write_file = lambda ftp, path, data: files.__setitem__(path, data)
-        netiso_console._ensure_dir = lambda ftp, folder: None
-        try:
-            ini = self.INI.replace("plugin3 =", "plugin3 = Hdd:\\NetISO\\NetIsoCapture.xex")
-            self.assertIsNone(netiso_console._install_capture(None, ini, logs.append))
-            with open(module, "rb") as f:
-                self.assertEqual(files["/Hdd1/NetISO/NetIsoCapture.xex"], f.read())
-            full = self.INI.replace("plugin2 = ", "plugin2 = Hdd:\\a.xex").replace("plugin3 =", "plugin3 = Hdd:\\b.xex")
-            self.assertIsNone(netiso_console._install_capture(None, full, logs.append))
-            self.assertIn("NetIsoCapture.xex", logs[-1])                  # no slot: said, setup goes on
-        finally:
-            for name, value in saved.items():
-                setattr(netiso_console, name, value)
+    def test_netiso360_is_shipped(self):
+        self.assertTrue(netiso_console.bundled_plugin(netiso_console.COMBINED_NAME))
 
     def test_device_names_map_to_ftp_drives(self):
         self.assertEqual(netiso_console.ini_to_ftp_path("Hdd:\\Apps\\NetISO.xex"),
@@ -468,11 +468,17 @@ class PcAddressTests(unittest.TestCase):
     def test_rewrites_an_old_address_and_says_so(self):
         self.assertEqual(self.check("192.0.2.101"), "192.0.2.100")
         self.assertEqual(self.files["/Hdd1/Apps/NetISO.xex.txt"], b"192.0.2.101")
+        self.assertEqual(self.files["/Hdd1/netiso.xex.txt"], b"192.0.2.101")   # the fallback NetISO360 relies on
         self.assertEqual(len(self.log), 1)
 
     def test_leaves_the_right_address_alone(self):
+        self.files["/Hdd1/netiso.xex.txt"] = b"192.0.2.100"
         self.assertIsNone(self.check("192.0.2.100"))
         self.assertEqual(self.written, [])
+
+    def test_a_missing_fallback_file_is_written(self):
+        self.check("192.0.2.100")
+        self.assertEqual(self.files["/Hdd1/netiso.xex.txt"], b"192.0.2.100")
 
     def test_writes_a_missing_address_file(self):
         del self.files["/Hdd1/Apps/NetISO.xex.txt"]

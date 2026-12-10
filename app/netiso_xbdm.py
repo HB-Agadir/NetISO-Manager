@@ -125,7 +125,15 @@ def _xbdm_drive_free(self, drive):
     """Free bytes of a drive, or None when xbdm does not say (never an error: it only decorates the log)."""
     try:
         self._send('drivefreespace name="%s"' % drive)
-        line = self._expect("200")
+        line = self._expect("20")
+        if line.startswith("202"):     # HB's console: "202- multiline", the values on the next line, then "."
+            lines = []
+            while True:
+                more = self._line()
+                if more == ".":
+                    break
+                lines.append(more)
+            line = " ".join(lines)
     except XbdmError:
         return None
     for key in ("totalfreebytes", "freebytes", "freetocallerbytes"):
@@ -167,6 +175,15 @@ def running_title(host, timeout=6):
             return xbdm.running()
     except (OSError, XbdmError):
         return ""
+
+
+def drive_free(host, drive="HDD:\\", timeout=3):
+    """Free bytes of a console drive, None when xbdm does not answer."""
+    try:
+        with Xbdm(host, timeout) as xbdm:
+            return xbdm.drive_free(drive)
+    except (OSError, XbdmError):
+        return None
 
 
 def get_file(host, path, timeout=6):

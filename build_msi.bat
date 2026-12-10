@@ -6,7 +6,7 @@ rem   dotnet tool install --global wix --version 5.0.2
 rem   wix extension add -g WixToolset.Firewall.wixext/5.0.2
 setlocal
 cd /d "%~dp0"
-set VERSION=2.1.1
+set VERSION=2.1.2
 if not exist build_env\Scripts\python.exe python -m venv build_env || exit /b 1
 build_env\Scripts\python.exe -m pip install --disable-pip-version-check pyinstaller PySide6-Essentials==6.12.0 sounddevice || exit /b 1
 build_env\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir --windowed ^

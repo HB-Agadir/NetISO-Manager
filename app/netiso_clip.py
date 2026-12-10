@@ -4,7 +4,7 @@ File layout, big-endian like the console:
   header 32 bytes: magic b"N360CLIP", u16 version (1), u16 flags (bit 0: frame dwords are big-endian,
                    bit 1: frame already linear, i.e. downsampled by the console; else tiled),
                    u32 width, u32 height, u32 pitch in bytes, u8 format (0 = 8_8_8_8, 1 = 2_10_10_10,
-                   255 = detect), 3 pad bytes, u32 reserved
+                   2 = RGB565 already converted by the console, 255 = detect), 3 pad bytes, u32 reserved
   then records: u32 timestamp in ms, u32 size, size bytes of the frame as the console holds it (tiled).
 A record of size 0 ends the clip: the file is allocated before recording, so the rest is zeros.
 Sound: a second file with the same name and the extension .n360a, holding the bytes of the live audio stream
@@ -19,7 +19,7 @@ import netiso_capture
 MAGIC = b"N360CLIP"
 HEADER = struct.Struct(">8sHHIIIB3xI")
 RECORD = struct.Struct(">II")
-FORMATS = {0: "8888", 1: "2101010", 255: "auto"}
+FORMATS = {0: "8888", 1: "2101010", 2: "565", 255: "auto"}   # 565: converted on the console (module of 30 Nov 2026 on)
 FORMAT_CODES = {v: k for k, v in FORMATS.items()}
 AUDIO_EXT = ".n360a"
 LEDGER = "converted.txt"   # in the video folder: "name size" of each console clip converted there
@@ -28,6 +28,9 @@ LEDGER = "converted.txt"   # in the video folder: "name size" of each console cl
 # quality -> (width, height, frames per second) recorded by the console module (recorder.cpp, measured on Metro)
 PRESETS = {"light": (320, 180, 15), "normal": (426, 240, 15), "high": (640, 360, 10)}
 DEFAULT_QUALITY = "normal"
+# longest clip asked of the console, in seconds; the module cuts it to what fits in one file under 4 GB and in the free space
+LENGTHS = (60, 300, 600, 1800)
+DRIVES = ("hdd", "usb")   # usb: the module writes to <first USB drive>\NetISO\Clips
 REMOTE_DIR = r"HDD:\NetISO"
 TOGGLE_PATH = REMOTE_DIR + r"\rec_toggle.txt"
 INI_PATH = REMOTE_DIR + r"\capture.ini"
@@ -38,14 +41,16 @@ class ClipError(Exception):
     pass
 
 
-def settings_text(quality, audio, seconds=60):
-    """The capture.ini the console module reads: quality, max_seconds, and audio=1 to record the sound next to the clip."""
+def settings_text(quality, audio, seconds=60, drive="hdd"):
+    """The capture.ini the console module reads: quality, max_seconds, drive, and audio=1 to record the sound next to the clip."""
     if quality not in PRESETS:
         quality = DEFAULT_QUALITY
-    return "quality=%s\r\naudio=%d\r\nmax_seconds=%d\r\n" % (quality, int(audio), seconds)
+    seconds = min(max(int(seconds), 5), 3600)
+    drive = drive if drive in DRIVES else "hdd"
+    return "quality=%s\r\naudio=%d\r\nmax_seconds=%d\r\ndrive=%s\r\n" % (quality, int(audio), seconds, drive)
 
 
-def send_record(host, action, quality=DEFAULT_QUALITY, audio=False):
+def send_record(host, action, quality=DEFAULT_QUALITY, audio=False, seconds=60, drive="hdd"):
     """Starts, stops or toggles the console recording through xbdm (works while a game runs).
 
     action: "start", "stop" or "toggle". The settings go first, then the flag file the module polls.
@@ -55,7 +60,7 @@ def send_record(host, action, quality=DEFAULT_QUALITY, audio=False):
         raise ValueError(action)
     with netiso_xbdm.Xbdm(host) as xbdm:
         if action != "stop":
-            xbdm.put_file(INI_PATH, settings_text(quality, audio).encode("ascii"))
+            xbdm.put_file(INI_PATH, settings_text(quality, audio, seconds, drive).encode("ascii"))
         xbdm.put_file(TOGGLE_PATH, action.encode("ascii"))
 
 
@@ -256,9 +261,12 @@ def records(f, header):
 
 
 def jpeg(rgb, width, height, quality=85):
-    from PySide6.QtCore import QBuffer, QIODevice
     from PySide6.QtGui import QImage
-    image = QImage(rgb, width, height, width * 3, QImage.Format_RGB888)
+    return _save_jpeg(QImage(rgb, width, height, width * 3, QImage.Format_RGB888), quality)
+
+
+def _save_jpeg(image, quality):
+    from PySide6.QtCore import QBuffer, QIODevice
     buffer = QBuffer()
     buffer.open(QIODevice.WriteOnly)
     if not image.save(buffer, "JPEG", quality):
@@ -305,9 +313,30 @@ def write_avi(path, width, height, fps, jpegs):
 def _frame_jpeg(job):
     """One frame to JPEG; top-level so that worker processes can run it."""
     data, header, options, swap_rb, gamma, step, quality = job
+    if header["fmt"] == "565":
+        return _rgb565_jpeg(data, header, step, quality), "565", "linear"
     rgb, fmt, layout, _ = netiso_capture.decode(
         data, header["width"], header["height"], header["pitch"], swap_rb=swap_rb, gamma=gamma, step=step, **options)
     return jpeg(rgb, header["width"] // step, header["height"] // step, quality), fmt, layout
+
+
+def _rgb565_jpeg(data, header, step, quality):
+    """A frame the console already turned into RGB565 (big-endian words, row by row, as the live view sends them)."""
+    import array
+    import sys
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+    width, height, pitch = header["width"], header["height"], header["pitch"]
+    words = array.array("H", data[:pitch * height])
+    if header["big_endian"] and sys.byteorder == "little":
+        words.byteswap()
+    image = QImage(words.tobytes(), width, height, pitch, QImage.Format_RGB16)
+    if step > 1:
+        image = image.scaled(width // step, height // step, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return _save_jpeg(image, quality)
+
+
+BATCH = 128   # frames read at once by convert: 128 high-quality frames are about 59 MB
 
 
 def convert(clip_path, avi_path, step=2, quality=85, progress=None, swap_rb=False, gamma=None, workers=None):
@@ -316,34 +345,45 @@ def convert(clip_path, avi_path, step=2, quality=85, progress=None, swap_rb=Fals
     The first frame works out the format; the others are shared between worker processes
     (one per core but one, at most 8). progress(done, total) is called after each frame; raise from it to cancel.
     """
+    # A long clip is up to 3.75 GB of raw frames: they are read and encoded a batch at a time, only the JPEGs stay in memory.
+    workers = workers or max(1, min(8, (os.cpu_count() or 2) - 1))
     with open(clip_path, "rb") as f:
         header = read_header(f)
-        frames = list(records(f, header))
-    if not frames:
-        raise ClipError("no frame in the clip")
-    if header["fmt"] not in ("8888", "2101010"):
-        raise ClipError("this clip does not say its pixel format, it is not decoded by guessing")
-    # the clip header states it (the module writes it from the console's own report): flags bit 0 = big-endian dwords, else the GPU swap
-    options = {"fmt": header["fmt"], "layout": header["layout"], "endian": 0 if header["big_endian"] else 2}
-    first, options["fmt"], options["layout"] = _frame_jpeg((frames[0][1], header, options, swap_rb, gamma, step, quality))
-    jpegs = [first]
-    if progress:
-        progress(1, len(frames))
-    jobs = [(data, header, options, swap_rb, gamma, step, quality) for _, data in frames[1:]]
-    workers = workers or max(1, min(8, (os.cpu_count() or 2) - 1))
-    if workers > 1 and len(jobs) > 1:
-        from concurrent.futures import ProcessPoolExecutor
-        with ProcessPoolExecutor(workers) as pool:
-            for result in pool.map(_frame_jpeg, jobs, chunksize=1):
-                jpegs.append(result[0])
-                if progress:
-                    progress(len(jpegs), len(frames))
-    else:
-        for job in jobs:
-            jpegs.append(_frame_jpeg(job)[0])
-            if progress:
-                progress(len(jpegs), len(frames))
-    span = (frames[-1][0] - frames[0][0]) / 1000 or 1
-    fps = min(60.0, max(1.0, (len(frames) - 1) / span if len(frames) > 1 else 1.0))
+        if header["fmt"] not in ("8888", "2101010", "565"):
+            raise ClipError("this clip does not say its pixel format, it is not decoded by guessing")
+        # for progress only: the file's room in frames (a clip cut short has zeros after its last frame)
+        total = max(1, (os.fstat(f.fileno()).st_size - HEADER.size) // (RECORD.size + header["pitch"] * header["height"]))
+        # the clip header states it (the module writes it from the console's own report): flags bit 0 = big-endian dwords, else the GPU swap
+        options = {"fmt": header["fmt"], "layout": header["layout"], "endian": 0 if header["big_endian"] else 2}
+        reader = records(f, header)
+        first = next(reader, None)
+        if first is None:
+            raise ClipError("no frame in the clip")
+        jpeg_first, options["fmt"], options["layout"] = _frame_jpeg((first[1], header, options, swap_rb, gamma, step, quality))
+        jpegs, last_stamp = [jpeg_first], first[0]
+        if progress:
+            progress(1, total)
+        pool = None
+        if workers > 1:
+            from concurrent.futures import ProcessPoolExecutor
+            pool = ProcessPoolExecutor(workers)
+        try:
+            while True:
+                batch = [frame for _, frame in zip(range(BATCH), reader)]
+                if not batch:
+                    break
+                last_stamp = batch[-1][0]
+                jobs = [(data, header, options, swap_rb, gamma, step, quality) for _, data in batch]
+                for result in (pool.map(_frame_jpeg, jobs, chunksize=1) if pool and len(jobs) > 1 else map(_frame_jpeg, jobs)):
+                    jpegs.append(result[0])
+                    if progress:
+                        progress(len(jpegs), max(total, len(jpegs)))
+        finally:
+            if pool:
+                pool.shutdown()
+    if progress and total > len(jpegs):
+        progress(len(jpegs), len(jpegs))   # the bar ends full: the rest of the file was the allocated room
+    span = (last_stamp - first[0]) / 1000 or 1
+    fps = min(60.0, max(1.0, (len(jpegs) - 1) / span if len(jpegs) > 1 else 1.0))
     write_avi(avi_path, header["width"] // step, header["height"] // step, fps, jpegs)
-    return len(frames)
+    return len(jpegs)

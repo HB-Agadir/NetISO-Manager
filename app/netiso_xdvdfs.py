@@ -70,6 +70,26 @@ def _scan(path, name=""):
     return node
 
 
+def _scan_package(package):
+    """The files of an XBLA package as nodes; a file node's path is (package, entry)."""
+    root = _Node("", None, True)
+    folders = {"": root}
+    for entry in sorted(package.entries, key=lambda e: e.path.count("/")):
+        parent_path, _, name = entry.path.rpartition("/")
+        parent = folders.get(parent_path)
+        if parent is None:
+            raise DiscError("broken package folder: %s" % entry.path)
+        node = _Node(name, (package, entry), entry.is_dir)
+        if entry.is_dir:
+            folders[entry.path] = node
+        else:
+            node.size = entry.size
+        parent.children.append(node)
+    for node in folders.values():
+        node.children.sort(key=lambda child: _sort_key(child.name))
+    return root
+
+
 def _entry_size(node):
     return (14 + len(node.name) + 3) & ~3
 
@@ -134,8 +154,8 @@ def _write_table(node, size):
 class VirtualDisc:
     """A game folder seen as a disc image: size in bytes and random-access reads."""
 
-    def __init__(self, folder):
-        root = _scan(folder)
+    def __init__(self, folder, package=None):
+        root = _scan_package(package) if package is not None else _scan(folder)
         directories = []
 
         def collect(node):
@@ -201,11 +221,13 @@ class VirtualDisc:
             if low < high:
                 if isinstance(source, bytes):
                     data = source[low - start:high - start]
+                elif isinstance(source, tuple):          # a file inside an XBLA package
+                    data = source[0].read(source[1], low - start, high - low)
                 else:
                     handle = self._handles.get(source)
                     if handle is None:
                         if len(self._handles) >= MAX_OPEN_FILES:
-                            self.close()
+                            VirtualDisc.close(self)
                         handle = self._handles[source] = open(source, "rb", buffering=0)
                     handle.seek(low - start)
                     data = handle.read(high - low)

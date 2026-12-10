@@ -427,6 +427,67 @@ class QtWindowTests(unittest.TestCase):
             self.assertFalse(self.window.busy)
         gone.assert_not_called()
 
+    def test_carousel_follows_the_grid_and_the_filter(self):
+        carousel = self.window.carousel
+        self.window._set_view(2, "carousel")
+        carousel.resize(900, 420)
+        self.window._select(0)
+        carousel.step(1)
+        self.assertEqual(self.window.grid.currentRow(), 1)
+        self.assertEqual(self.window.table.currentRow(), 1)     # the list follows the carousel's pick
+        self.window.search.setText(self.window.tiles[0].name)
+        self.assertEqual(len(carousel._visible()), 1)
+        carousel.grab()                                          # paints without error with one cover left
+
+    def test_send_tile_sends_one_game_only(self):
+        tile = self.window.tiles[0]
+        self.window.console_ip.setText("192.168.1.50")
+        with mock.patch.object(self.m.netiso_console, "send_one") as send, \
+                mock.patch.object(self.m.netiso_console, "sync") as sync:
+            self.window._send_tile(tile)
+            self.pump(lambda: not self.window.busy)
+        send.assert_called_once()
+        self.assertIs(send.call_args[0][1], tile)
+        sync.assert_not_called()
+        self.assertEqual(self.window.states.get(tile.name), "netiso")
+
+    def test_god_install_sends_each_disc_and_checks_space(self):
+        tile = self.window.tiles[0]
+        self.window.console_ip.setText("192.168.1.50")
+        with mock.patch.object(self.m.netiso_xbdm, "drive_free", return_value=10), \
+                mock.patch.object(self.m, "inform") as inform, \
+                mock.patch.object(self.m.netiso_godwrite, "install_over_ftp") as install:
+            self.window._install_god(tile)
+        inform.assert_called_once()                       # 10 bytes free: refused before anything is sent
+        install.assert_not_called()
+        with mock.patch.object(self.m.netiso_xbdm, "drive_free", return_value=None), \
+                mock.patch.object(self.m, "ask", return_value=True), \
+                mock.patch.object(self.m.netiso_console, "connect"), \
+                mock.patch.object(self.m.netiso_godwrite, "install_over_ftp") as install:
+            self.window._install_god(tile)
+            self.pump(lambda: not self.window.busy)
+        self.assertEqual(install.call_count, len(tile.games))
+        self.assertEqual(install.call_args[0][1], tile.games[-1].path)
+
+    def test_apps_window_lists_plugins_and_apps(self):
+        self.window.console_ip.setText("192.168.1.50")
+        plugins = [{"slot": "plugin1", "path": "Usb:\\X360Remap.xex", "name": "X360Remap.xex", "present": True,
+                    "loaded": True},
+                   {"slot": "plugin4", "path": "Hdd:\\Apps\\NetISO360.xex", "name": "NetISO360.xex",
+                    "present": False, "loaded": False}]
+        apps = [{"title": "X360Remap Studio", "title_id": 0, "folder": "\\Apps\\Studio",
+                 "executable": "default.xex", "drive": "Hdd1"}]
+        with mock.patch.object(self.m.netiso_content, "loaded_modules", return_value={"x360remap.xex"}), \
+                mock.patch.object(self.m.netiso_console, "connect"), \
+                mock.patch.object(self.m.netiso_content, "console_apps",
+                                  return_value=("/Usb0/launch.ini", plugins, apps)):
+            self.window._show_apps()
+            self.pump(lambda: self.window.findChild(self.m.AppsWindow) is not None)
+        tree = self.window.findChild(self.m.AppsWindow).findChild(self.m.QTreeWidget)
+        texts = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+        self.assertIn("X360Remap Studio", texts)
+        self.assertEqual(tree.topLevelItem(2).text(2), self.m.tr("apps_missing"))
+
     def test_view_mode_and_switches_are_saved(self):
         self.pump(lambda: len(self.window.tiles) == 2)   # the scan must let go of the ISOs before cleanup
         self.window._set_view(1, "tiles")

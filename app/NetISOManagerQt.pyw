@@ -23,13 +23,15 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QSlider, QStackedWidget, QTableWidget,
-                               QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
+                               QTableWidgetItem, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                               QWidget)
 
 import netiso_audio
 import netiso_capture
 import netiso_clip
 import netiso_console
 import netiso_content
+import netiso_godwrite
 import netiso_i18n
 import netiso_iso
 import netiso_network
@@ -42,7 +44,7 @@ import netiso_view
 import netiso_winstart
 import netiso_xbdm
 from netiso_i18n import tr
-from netiso_qtui import (BLUE, COVER, G, GREEN, ORANGE, RED, STYLE, Background, CoverGrid, HeaderBand, Toggle, TransferFlow, scrolled,
+from netiso_qtui import (BLUE, COVER, G, GREEN, ORANGE, RED, STYLE, Background, CoverCarousel, CoverGrid, HeaderBand, Toggle, TransferFlow, scrolled,
                          art, card, collapsible, front_cover, glyph, icon, placeholder_cover, row,
                          saved_cover)
 
@@ -72,7 +74,7 @@ DEFAULTS = {
     "console_game_folders": ["/Hdd1/Games"], "autostart_server": True, "welcome_shown": False,
     "active_discs": {}, "xenia_path": "", "update_dismissed": "", "refresh_aurora": True,
     "games_view": "list", "cover_width": 120,
-    "clip_quality": "normal", "clip_audio": False, "view_preset": "small15", "audio_volume": 80, "audio_layout": "", "audio_device": "", "audio_latency": "low", "audio_autostart": False, "capture_format": "console", "packages_prompt": True, "launches": 0,
+    "clip_quality": "normal", "clip_audio": False, "clip_seconds": 60, "clip_drive": "hdd","view_preset": "small15", "audio_volume": 80, "audio_layout": "", "audio_device": "", "audio_latency": "low", "audio_autostart": False, "capture_format": "console", "packages_prompt": True, "launches": 0,
 }
 STATE_COLOURS = {"netiso": GREEN, "console": BLUE}
 TIP_LAUNCHES = 5   # explanation bubbles on hover for the first launches only, then they would be in the way
@@ -359,6 +361,48 @@ class ChecksWindow(QDialog):
         super().done(result)
 
 
+class AppsWindow(QDialog):
+    """The console's DashLaunch plugins and the applications Aurora found, as the PC read them."""
+
+    def __init__(self, app, ini_path, plugins, apps):
+        super().__init__(app)
+        self.setWindowTitle(tr("apps_title"))
+        column = QVBoxLayout(self)
+        tree = QTreeWidget()
+        tree.setHeaderLabels([tr("apps_col_name"), tr("apps_col_where"), tr("apps_col_state")])
+        tree.setRootIsDecorated(False)
+        tree.setUniformRowHeights(True)
+        heading = QTreeWidgetItem(tree, [tr("apps_plugins", path=ini_path or tr("apps_no_ini"))])
+        heading.setFirstColumnSpanned(True)
+        for plugin in plugins:
+            if plugin["present"] is False:
+                state, colour = tr("apps_missing"), RED
+            elif plugin["loaded"]:
+                state, colour = tr("apps_loaded"), GREEN
+            elif plugin["loaded"] is False:
+                state, colour = tr("apps_not_loaded"), ORANGE
+            else:
+                state, colour = tr("apps_present"), GREEN
+            line = QTreeWidgetItem(tree, ["%s  (%s)" % (plugin["name"], plugin["slot"]), plugin["path"], state])
+            line.setForeground(2, QColor(colour))
+        heading = QTreeWidgetItem(tree, [tr("apps_apps", count=len(apps))])
+        heading.setFirstColumnSpanned(True)
+        for entry in apps:
+            where = "%s:%s\\%s" % (entry["drive"], entry["folder"], entry["executable"])
+            QTreeWidgetItem(tree, [entry["title"], where, "%08X" % entry["title_id"] if entry["title_id"] else ""])
+        for row_ in range(tree.topLevelItemCount()):
+            item = tree.topLevelItem(row_)
+            if item.isFirstColumnSpanned():
+                font = item.font(0)
+                font.setBold(True)
+                item.setFont(0, font)
+        tree.setStyleSheet("QTreeWidget { background: #12181a; color: #edf1f2; }")   # the kit's lists are white
+        for section in (0, 1):
+            tree.header().setSectionResizeMode(section, QHeaderView.ResizeToContents)
+        column.addWidget(tree, 1)
+        self.resize(900, 460)
+
+
 LOGIN_KEYS = (("ftp_user", False), ("ftp_password", True), ("http_user", False), ("http_password", True))
 FOLDER_KEYS = (("remote_root", False), ("console_folders", False))
 
@@ -457,7 +501,7 @@ class App(QMainWindow):
                    (self.group_discs, "tip_group_discs"), (self.fast_read, "tip_fast_read"),
                    (self.capture_button, "tip_capture"),
                    (self.record_button, "tip_record"), (self.audio_toggle, "tip_audio")]
-        targets += zip(self.tool_rows, ("tip_test", "tip_setup", "tip_view", "tip_xbla", "tip_packages"))
+        targets += zip(self.tool_rows, ("tip_test", "tip_setup", "tip_view", "tip_xbla", "tip_packages", "tip_apps"))
         for widget, key in targets:
             widget.setToolTip(tr(key))
 
@@ -573,7 +617,8 @@ class App(QMainWindow):
         counts.addWidget(self.counts, 1)
         self.views = QStackedWidget()
         for index, (name, key, mode) in enumerate(((G["list"], "qt_view_list", "list"),
-                                                    (G["tiles"], "qt_view_tiles", "tiles"))):
+                                                    (G["tiles"], "qt_view_tiles", "tiles"),
+                                                    (G["screen"], "qt_view_carousel", "carousel"))):
             button = QPushButton(tr(key), objectName="view", checkable=True, autoExclusive=True,
                                  checked=self.settings["games_view"] == mode)
             button.setIcon(icon(name))
@@ -618,7 +663,10 @@ class App(QMainWindow):
         self.grid.itemSelectionChanged.connect(lambda: self._select(self.grid.currentRow()))
         self.views.addWidget(self.table)
         self.views.addWidget(self.grid)
-        self.views.setCurrentIndex(1 if self.settings["games_view"] == "tiles" else 0)
+        self.carousel = CoverCarousel(self.grid)
+        self.carousel.menu_requested.connect(lambda row, where: self._game_menu(self.tiles[row], where))
+        self.views.addWidget(self.carousel)
+        self.views.setCurrentIndex({"tiles": 1, "carousel": 2}.get(self.settings["games_view"], 0))
         self._show_zoom()
         column.addWidget(self.views, 1)
         buttons = QHBoxLayout()
@@ -699,7 +747,8 @@ class App(QMainWindow):
                                   (G["download"], "setup_button", lambda: self._setup()),
                                   (G["screen"], "view_button", self._open_view),
                                   (G["download"], "xbla_button", self._copy_packages_from_pc),
-                                  (G["download"], "packages_button", self._show_packages)):
+                                  (G["download"], "packages_button", self._show_packages),
+                                  (G["pad"], "apps_button", self._show_apps)):
             line = row(name, tr(key))
             line.clicked.connect(action)
             tools.append(line)
@@ -782,6 +831,7 @@ class App(QMainWindow):
             hidden = text.lower() not in tile.name.lower()
             self.table.setRowHidden(index, hidden)
             self.grid.item(index).setHidden(hidden)
+        self.carousel.sync()
 
     def _edit_logins(self, title, keys):
         dialog = LoginsDialog(self, title, keys)
@@ -953,6 +1003,8 @@ class App(QMainWindow):
             "autostart_server": self.autostart.isChecked(),
             "clip_quality": self.clip_quality.currentData(),
             "clip_audio": self.clip_audio.isChecked(),
+            "clip_seconds": self.clip_length.currentData(),
+            "clip_drive": self.clip_drive.currentData(),
             "audio_volume": self.audio_volume.value(),
             "audio_device": self.audio_prefs[0],
             "audio_latency": self.audio_prefs[1],
@@ -1046,6 +1098,9 @@ class App(QMainWindow):
     def _game_menu(self, tile, position):
         title_id = tile.title_id
         menu = QMenu(self)
+        menu.addAction(icon(G["destination"], GREEN), tr("send_tile"), lambda: self._send_tile(tile))
+        menu.addAction(icon(G["download"], GREEN), tr("god_install"), lambda: self._install_god(tile))
+        menu.addSeparator()
         menu.addAction(icon(G["download"]), tr("cover_unity"), lambda: self._import_cover(tile))
         menu.addAction(icon(G["folder"]), tr("cover_choose"), lambda: self._choose_cover(title_id))
         if os.path.exists(os.path.join(self._covers_folder(), "%08X.png" % title_id)):
@@ -1325,6 +1380,120 @@ class App(QMainWindow):
             self.events.put(("pushed", (message, states)))
             if pending:
                 self.events.put(("packages", (settings, pending)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_apps(self):
+        """Reads launch.ini and Aurora's databases over FTP, and asks xbdm which modules run."""
+        if self.busy:
+            return
+        settings = self._console_settings()
+        if settings is None:
+            return
+        self._set_busy(True)
+        self._log(tr("apps_reading"))
+
+        def work():
+            try:
+                loaded = netiso_content.loaded_modules(settings["console_ip"])
+                ftp = netiso_console.connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
+                try:
+                    tiles = "\\" + "\\".join(settings["remote_root"].strip("/").split("/")[1:])   # /Hdd1/NetISO -> \NetISO
+                    result = netiso_content.console_apps(ftp, loaded, tiles)
+                finally:
+                    try:
+                        ftp.quit()
+                    except (OSError, ftplib.Error):
+                        pass
+            except (netiso_console.ConsoleError, netiso_content.TransferError, OSError, ftplib.Error) as error:
+                result = str(error)
+            self.events.put(("apps", result))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_apps(self, result):
+        self._set_busy(False)
+        if isinstance(result, str):
+            self._log(tr("apps_failed", error=result))
+            inform(self, tr("apps_failed", error=result), "error")
+            return
+        ini_path, plugins, apps = result
+        self._log(tr("apps_found", plugins=len(plugins), apps=len(apps)))
+        AppsWindow(self, ini_path, plugins, apps).show()
+
+    def _install_god(self, tile):
+        """Every disc of the game to the console's hard disk as Games on Demand, built while it is sent."""
+        if self.busy:
+            return
+        settings = self._console_settings()
+        if settings is None:
+            return
+        try:
+            plans = [netiso_godwrite.Plan(game.path) for game in tile.games]
+        except (netiso_iso.IsoError, OSError) as error:
+            inform(self, tr("god_failed", error=error), "error")
+            return
+        size = sum(plan.block_count for plan in plans) * netiso_godwrite.BLOCK
+        games_folder = (settings["console_game_folders"] or ["/Hdd1/Games"])[0]
+        free = netiso_xbdm.drive_free(settings["console_ip"]) if games_folder.lower().startswith("/hdd1") else None
+        if free is not None and free < size * 1.01 + (1 << 20):
+            inform(self, tr("god_no_space", need=size >> 30, free=free >> 30), "error")
+            return
+        if not ask(self, tr("god_ask", name=tile.name, size=size / (1 << 30), discs=len(plans),
+                            minutes=max(1, size // (7 << 20) // 60))):
+            return
+        self._set_busy(True)
+
+        def work():
+            log = lambda text: self.events.put(("log", text))
+            try:
+                ftp = netiso_console.connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
+                try:
+                    for number, game in enumerate(tile.games, 1):
+                        netiso_godwrite.install_over_ftp(
+                            ftp, game.path, games_folder, tile.name, game_title=tile.name, log=log,
+                            progress=lambda done, total, n=number: log(tr("god_part", disc=n, done=done, total=total)))
+                    try:
+                        ftp.sendcmd("SITE INITIATESCAN")   # NetDisc360 asks Aurora to scan this way; harmless if refused
+                    except ftplib.Error:
+                        pass
+                finally:
+                    try:
+                        ftp.quit()
+                    except (OSError, ftplib.Error):
+                        pass
+                result = (tr("god_done", name=tile.name), None)
+            except (netiso_console.ConsoleError, netiso_iso.IsoError, netiso_godwrite.GodWriteError,
+                    netiso_content.TransferError, OSError, ftplib.Error) as error:
+                result = (tr("god_failed", error=error), None)
+            self.events.put(("pushed", result))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _send_tile(self, tile):
+        """This game's tile alone, without the full sync."""
+        if self.busy:
+            return
+        settings = self._console_settings()
+        if settings is None:
+            return
+        try:
+            with open(STUB_PATH, "rb") as f:
+                stub = f.read()
+        except OSError as error:
+            inform(self, tr("stub_missing", error=error), "error")
+            return
+        states = dict(self.states, **{tile.name: "netiso"})
+        self._set_busy(True)
+
+        def work():
+            try:
+                netiso_console.send_one(settings, tile, stub)
+                result = (tr("send_tile_done", name=tile.name), states)
+            except (netiso_console.ConsoleError, netiso_iso.IsoError) as error:
+                result = (tr("sync_failed", error=error), None)
+                self.events.put(("unreachable", None))
+            self.events.put(("pushed", result))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1681,6 +1850,16 @@ class App(QMainWindow):
         found = self.clip_quality.findData(self.settings["clip_quality"])
         self.clip_quality.setCurrentIndex(found if found >= 0 else self.clip_quality.findData(netiso_clip.DEFAULT_QUALITY))
         self.clip_audio = Toggle(checked=self.settings["clip_audio"])
+        self.clip_length = QComboBox()
+        for seconds in netiso_clip.LENGTHS:
+            self.clip_length.addItem(tr("clip_minutes", minutes=seconds // 60), seconds)
+        found = self.clip_length.findData(self.settings["clip_seconds"])
+        self.clip_length.setCurrentIndex(max(found, 0))
+        self.clip_length.setToolTip(tr("clip_length_tip"))
+        self.clip_drive = QComboBox()
+        for drive in netiso_clip.DRIVES:
+            self.clip_drive.addItem(tr("clip_drive_" + drive), drive)
+        self.clip_drive.setCurrentIndex(max(self.clip_drive.findData(self.settings["clip_drive"]), 0))
         self.recording = False
         self.clips_pending = False
         self.watch_busy = False
@@ -1709,6 +1888,8 @@ class App(QMainWindow):
             layout.addWidget(shown_when_needed)
         layout.addWidget(collapsible(G["gear"], tr("record_section"), [
             row(G["gear"], tr("clip_quality"), self.clip_quality),
+            row(G["gear"], tr("clip_length"), self.clip_length),
+            row(G["gear"], tr("clip_drive"), self.clip_drive),
             row(G["play"], tr("clip_audio"), self.clip_audio), self.clip_purge], opened=False))
         return box
 
@@ -1723,7 +1904,8 @@ class App(QMainWindow):
 
         def work():
             try:
-                netiso_clip.send_record(host, action, settings["clip_quality"], settings["clip_audio"])
+                netiso_clip.send_record(host, action, settings["clip_quality"], settings["clip_audio"],
+                                        settings["clip_seconds"], settings["clip_drive"])
                 self.events.put(("recorded", (action, None)))
             except (OSError, netiso_xbdm.XbdmError) as error:
                 self.events.put(("recorded", (action, str(error))))
@@ -1782,7 +1964,12 @@ class App(QMainWindow):
 
                 try:
                     with ftp:
-                        made = netiso_clip.pull_clips(ftp, settings["remote_root"] + "/Clips", video_folder(), 1, log, progress)
+                        # the hard disk's clips, then those the module wrote to a USB drive (Aurora names it Usb0, Usb1...)
+                        folders = [settings["remote_root"] + "/Clips"] + [
+                            "/%s/NetISO/Clips" % drive for drive in netiso_content.console_drives(ftp) if drive.lower().startswith("usb")]
+                        made = []
+                        for folder in folders:
+                            made += netiso_clip.pull_clips(ftp, folder, video_folder(), 1, log, progress)
                     self.events.put(("clipsdone", made))
                 except (OSError, netiso_console.ConsoleError, netiso_clip.ClipError) as error:
                     self.events.put(("log", tr("clip_failed", error=error)))

@@ -24,7 +24,7 @@ import netiso_network
 import netiso_nova
 from netiso_i18n import tr
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 RELEASES_API = "https://api.github.com/repos/HB-Agadir/NetISO-Manager/releases/latest"
 RELEASES_PAGE = "https://github.com/HB-Agadir/NetISO-Manager/releases/latest"
 NEW_ISSUE = "https://github.com/HB-Agadir/NetISO-Manager/issues/new"
@@ -232,9 +232,11 @@ def run_checks(settings, pc_ip, server_running):
         except netiso_console.ConsoleError:
             add(FAIL, "check_no_plugin_slot")
             return results
-        if new_text is not None:
+        if not netiso_console.loads_netiso(ini.decode("latin-1")):
             add(FAIL, "check_plugin_not_loaded", path=ini_path)
             return results
+        if new_text is not None:
+            add(WARN, "check_plugin_old_setup", path=ini_path)
         plugin_path = netiso_console.ini_to_ftp_path(plugin_ini_path)
         data = netiso_console.read_file(ftp, plugin_path)
         if data is None:

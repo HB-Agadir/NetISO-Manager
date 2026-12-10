@@ -7,6 +7,7 @@ import re
 import struct
 
 import netiso_god
+import netiso_stfs
 import netiso_xdvdfs
 from netiso_i18n import tr
 
@@ -57,6 +58,7 @@ class Game:
         self.path = path
         self.is_folder = os.path.isdir(path)
         self.is_god = netiso_god.is_package(path)
+        self.is_xbla = not self.is_folder and not self.is_god and netiso_stfs.is_xbla(path)
         self.name = name  # readable game title, without region, language or disc tags
         self.title_id = title_id
         self.media_id = media_id
@@ -75,6 +77,11 @@ class Game:
             try:
                 return netiso_xdvdfs.VirtualDisc(self.path)
             except netiso_xdvdfs.DiscError as error:
+                raise IsoError(str(error))
+        if self.is_xbla:
+            try:
+                return netiso_stfs.XblaDisc(self.path)
+            except (netiso_stfs.StfsError, netiso_xdvdfs.DiscError, OSError) as error:
                 raise IsoError(str(error))
         if self.is_god:
             try:
@@ -324,6 +331,23 @@ def read_iso_ids(path):
     return title_id, media_id, disc, discs
 
 
+def read_xbla_ids(path):
+    """Returns (title_id, media_id, disc, discs) of an XBLA package; its xex says disc 0 of 0."""
+    try:
+        disc = netiso_stfs.XblaDisc(path)
+    except (netiso_stfs.StfsError, netiso_xdvdfs.DiscError) as error:
+        raise IsoError(str(error))
+    try:
+        header = disc.xex_header()
+    except netiso_stfs.StfsError as error:
+        raise IsoError(str(error))
+    finally:
+        disc.close()
+    media_id, _version, _base, title_id, _platform, _exe_type, number, count = struct.unpack_from(
+        ">IIIIBBBB", header, xex_execution_info_offset(header))
+    return title_id, media_id, max(number, 1), max(count, 1)
+
+
 def read_folder_ids(folder):
     """Returns (title_id, media_id, disc, discs) of a folder of extracted game files."""
     xex = _game_xex(folder)
@@ -378,6 +402,8 @@ def clean_title(iso_path):
     if netiso_god.is_package(iso_path):
         # the file name is a hash: the header's name, else the Title ID folder above 00007000
         stem = netiso_god.title(iso_path) or os.path.basename(os.path.dirname(os.path.dirname(iso_path))) or stem
+    elif netiso_stfs.is_xbla(iso_path):
+        stem = netiso_stfs.title(iso_path) or os.path.basename(os.path.dirname(os.path.dirname(iso_path))) or stem
     elif not os.path.isdir(iso_path):
         stem = os.path.splitext(stem)[0]
     kept = lambda match: match.group(0) if DISC_TAG.fullmatch(match.group(0)) else " "
@@ -542,10 +568,10 @@ def find_isos(folders, recursive):
                     look(path, True)
                 else:
                     # a Title ID folder as the console lays it out (<TitleID>/00007000/<package>), searched even when not recursive
-                    for kind in ("00007000", "00004000"):
+                    for kind in ("00007000", "00004000", "000D0000"):
                         if os.path.isdir(os.path.join(path, kind)):
                             look(os.path.join(path, kind), False)
-            elif name.lower().endswith(".iso") or netiso_god.is_package(path):
+            elif name.lower().endswith(".iso") or netiso_god.is_package(path) or netiso_stfs.is_xbla(path):
                 found.append(path)
 
     for folder in folders:
@@ -606,6 +632,9 @@ def scan(folders, recursive, group_discs=True):
             if os.path.isdir(path):
                 title_id, media_id, disc, discs = read_folder_ids(path)
                 size = folder_size(path)[0]
+            elif netiso_stfs.is_xbla(path):
+                title_id, media_id, disc, discs = read_xbla_ids(path)
+                size = None
             else:
                 title_id, media_id, disc, discs = read_iso_ids(path)
                 if netiso_god.is_package(path):
