@@ -583,11 +583,12 @@ def loads_netiso(text):
     return any(kind in ("combined", "netiso") for _n, _s, kind in _plugin_slots(text))
 
 
-def plan_launch_ini(text, plugin_path=DEFAULT_PLUGIN_PATH):
+def plan_launch_ini(text, plugin_path=DEFAULT_PLUGIN_PATH, force=False):
     """Plans launch.ini with one slot for NetISO360.xex and no other NetISO or NetIsoCapture line.
 
     NetISO360.xex goes in the folder of the NetISO.xex launch.ini already loads (its slot is reused), else in
-    plugin_path's folder, in the old capture module's slot or the first free one. Returns (path of the NetISO.xex
+    plugin_path's folder, in the old capture module's slot or the first free one. force puts it in plugin_path's
+    folder even when launch.ini loads it from elsewhere (moving the plugin to USB). Returns (path of the NetISO.xex
     that gets loaded, as launch.ini's device path; new text or None when the file is already like that).
     """
     slots = _plugin_slots(text)
@@ -596,12 +597,13 @@ def plan_launch_ini(text, plugin_path=DEFAULT_PLUGIN_PATH):
     if target is None:
         raise ConsoleError(tr("no_plugin_slot"))
     number, slot, kind = target
-    value = slot.group(2) if kind in ("combined", "netiso") else plugin_path
+    value = slot.group(2) if kind in ("combined", "netiso") and not force else plugin_path
     folder = value.replace("/", "\\").rsplit("\\", 1)[0]
     lines = text.splitlines(keepends=True)
     changes = {}
-    if kind != "combined":
-        changes[number] = folder + "\\" + COMBINED_NAME
+    wanted = folder + "\\" + COMBINED_NAME
+    if kind != "combined" or slot.group(2).replace("/", "\\").lower() != wanted.lower():
+        changes[number] = wanted
     for other, other_slot, other_kind in slots:   # NetISO loaded twice, or the 2.1.1 module, would clash with NetISO360
         if other != number and other_kind in ("combined", "netiso", "capture"):
             changes[other] = ""
@@ -872,14 +874,16 @@ def _install_combined(ftp, folder, ini_folder, log):
     return True
 
 
-def setup_console(settings, pc_ip, plugin_file, log):
+def setup_console(settings, pc_ip, plugin_file, log, device=None):
     """Makes the console load NetISO360.xex, which loads NetISO.xex and the capture, and points NetISO at this PC.
 
     Uploads NetISO.xex when it is missing (the copy shipped with the app, or
     plugin_file when given) and NetISO360.xex next to it when it differs, writes
     the PC address, and gives NetISO360.xex the one plugin slot in launch.ini after
-    saving a backup. A NetISO.xex already on the console is left in place. Returns
-    True when the console must restart (launch.ini or NetISO360.xex changed).
+    saving a backup. A NetISO.xex already on the console is left in place. device
+    ("Hdd:" or "Usb:") installs to that drive's Apps folder, even when launch.ini
+    loads the plugin from elsewhere. Returns True when the console must restart
+    (launch.ini or NetISO360.xex changed).
     """
     ftp = connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
     try:
@@ -891,9 +895,16 @@ def setup_console(settings, pc_ip, plugin_file, log):
                 break
         if ini is None:
             raise ConsoleError(tr("no_launch_ini"))
-        plugin_ini_path, new_text = plan_launch_ini(ini.decode("latin-1"))
+        target = device + DEFAULT_PLUGIN_PATH[len("Hdd:"):] if device else DEFAULT_PLUGIN_PATH
+        plugin_ini_path, new_text = plan_launch_ini(ini.decode("latin-1"), target)
+        if device and not plugin_ini_path.lower().startswith(device.lower()):   # loaded from the other drive: move it
+            drive = dict(DEVICES)[device]
+            if drive[1:].lower() not in {n.lower() for n, _d in list_dir(ftp, "/")}:
+                raise ConsoleError(tr("no_device", device=device))
+            plugin_ini_path, new_text = plan_launch_ini(ini.decode("latin-1"), target, force=True)
         plugin_path = ini_to_ftp_path(plugin_ini_path)
         folder, filename = plugin_path.rsplit("/", 1)
+        _ensure_dir(ftp, folder)
         present = {n.lower() for n, d in list_dir(ftp, folder) if not d}
         if filename.lower() not in present:
             plugin_file = plugin_file or bundled_plugin()

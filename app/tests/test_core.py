@@ -420,6 +420,14 @@ class LaunchIniTests(unittest.TestCase):
             "plugin3 =", "plugin3 = Hdd:\\NetISO\\NetIsoCapture.xex")
         self.assertIn("plugin3 = Hdd:\\Apps\\NetISO360.xex\r\n", netiso_console.plan_launch_ini(ini)[1])
 
+    def test_force_moves_netiso360_to_the_usb_stick(self):
+        ini = self.INI.replace("plugin2 = ", "plugin2 = Hdd:\\Apps\\NetISO360.xex")
+        self.assertIsNone(netiso_console.plan_launch_ini(ini, "Usb:\\Apps\\NetISO.xex")[1])   # no force: stays
+        path, text = netiso_console.plan_launch_ini(ini, "Usb:\\Apps\\NetISO.xex", force=True)
+        self.assertEqual(path, "Usb:\\Apps\\NetISO.xex")
+        self.assertIn("plugin2 = Usb:\\Apps\\NetISO360.xex\r\n", text)
+        self.assertEqual(netiso_console.plan_launch_ini(text, "Usb:\\Apps\\NetISO.xex", force=True)[1], None)
+
     def test_fails_when_every_slot_is_taken(self):
         ini = self.INI.replace("plugin2 = ", "plugin2 = Hdd:\\a.xex").replace(
             "plugin3 =", "plugin3 = Hdd:\\b.xex")

@@ -30,6 +30,58 @@ class QtWindowTests(unittest.TestCase):
         loader.exec_module(cls.m)
         cls.qt = QApplication.instance() or QApplication([])
 
+    def test_plugin_editor_moves_empties_and_places_plugins(self):
+        raw = b"[Plugins]\r\nplugin1 = Hdd:\\xbdm.xex\r\nplugin2 = Hdd:\\Apps\\NetISO360.xex\r\n"
+        editor = self.m.PluginEditor(self.window, "/Hdd1/launch.ini", raw, {"Hdd:\\xbdm.xex": True})
+        self.addCleanup(editor.close)
+        self.assertEqual(editor.values()[:2], ["Hdd:\\xbdm.xex", "Hdd:\\Apps\\NetISO360.xex"])
+        editor.table.selectRow(1)
+        editor.move(-1)
+        self.assertEqual(editor.values()[:2], ["Hdd:\\Apps\\NetISO360.xex", "Hdd:\\xbdm.xex"])
+        editor.placed(0, "Usb:\\Plugins\\NetUsb360.xex")      # slot taken: first empty one
+        self.assertEqual(editor.values()[2], "Usb:\\Plugins\\NetUsb360.xex")
+        self.assertIn("NetUsb360", editor.problems.text())
+        editor.table.selectRow(2)
+        editor.clear()
+        self.assertEqual(editor.values()[2], "")
+        self.assertEqual(editor.problems.text(), self.m.tr("plugins_no_problem"))
+
+    def test_plugin_editor_shows_the_hub_list_only_with_the_hub(self):
+        raw = b"[Plugins]\r\nplugin1 = Hdd:\\xbdm.xex\r\nplugin5 = Hdd:\\Plugins\\NetISOHub.xex\r\n"
+        editor = self.m.PluginEditor(self.window, "/Hdd1/launch.ini", raw, {}, b"; c\r\nHdd:\\JRPC2.xex\r\n")
+        self.addCleanup(editor.close)
+        self.assertEqual(editor.hub_values(), ["Hdd:\\JRPC2.xex"])
+        self.assertTrue(editor.hub.isEnabled())
+        self.assertTrue(editor.hub_buttons[2].isHidden())            # no "install the hub" once it is there
+        editor.placed(None, "Usb:\\Plugins\\xbdm.xex")
+        self.assertEqual(editor.hub_values()[-1], "Usb:\\Plugins\\xbdm.xex")
+        self.assertIn("xbdm.xex", editor.problems.text())             # in a slot and in the hub
+        editor.table.selectRow(4)
+        editor.clear()
+        self.assertFalse(editor.hub.isEnabled())
+
+    def test_storage_window_shows_a_bar_per_known_drive(self):
+        window = self.m.StorageWindow(self.window, [("Hdd1", 5 << 30, 234 << 30), ("Usb0", 20 << 30, 28 << 30),
+                                                    ("Usb1", None, None)])
+        self.addCleanup(window.close)
+        self.assertEqual(len(window.bars), 2)
+        self.assertEqual(window.bars[0].value(), round((229 << 30) * 1000 / (234 << 30)))
+        self.assertIn("chunk", window.bars[0].styleSheet())        # under 10 % free: red
+        self.assertEqual(window.bars[1].styleSheet(), "")
+
+    def test_updates_text_names_what_to_do(self):
+        tr = self.m.tr
+        fetched = self.m.updates_text("BO3", {"active": None, "tu_files": [], "fetched": 8, "latest": 8, "dlc": []})
+        self.assertIn(tr("tu_fetched", version=8), fetched)
+        self.assertIn(tr("tu_no_dlc"), fetched)
+        current = self.m.updates_text("BO3", {"active": {"name": "TU 8", "version": 8}, "tu_files": ["tu5"],
+                                              "fetched": 8, "latest": 8, "dlc": ["Map Pack"]})
+        self.assertIn(tr("tu_up_to_date"), current)
+        self.assertNotIn(tr("tu_fetched", version=8), current)
+        self.assertIn("Map Pack", current)
+        self.assertIn(tr("tu_offline"), self.m.updates_text("X", {"active": None, "tu_files": ["tu1"], "fetched": 0,
+                                                                   "latest": None, "dlc": []}))
+
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
@@ -439,6 +491,92 @@ class QtWindowTests(unittest.TestCase):
         self.assertEqual(len(carousel._visible()), 1)
         carousel.grab()                                          # paints without error with one cover left
 
+    def test_background_follows_the_game_and_the_waves_switch(self):
+        body = self.window.body
+        self.window._select(0)
+        self.assertIsNotNone(body.mood)                          # the chosen cover tints the room
+        self.window.waves.setChecked(False)
+        self.assertFalse(body.timer.isActive())
+        self.assertFalse(self.window.settings["waves"])
+        self.window.waves.setChecked(True)
+        self.assertTrue(body.timer.isActive())
+        body.resize(800, 500)
+        body.grab()                                              # draws the room and the wave strips
+        self.assertEqual(len(body.strips), len(body.WAVES))
+
+    def test_console_page_shows_the_overview(self):
+        tile = self.window.tiles[0]
+        data = {"drives": [("Hdd1", 5.1e9, 233.7e9), ("Usb0", None, None)], "loaded": {"xbdm.xex", "netisohub.xex"},
+                "slots": ["Hdd:\\xbdm.xex", "", "Hdd:\\Plugins\\NetISOHub.xex", "", ""],
+                "present": {"Hdd:\\xbdm.xex": True}, "hub": ["Hdd:\\JRPC2.xex"],
+                "dlc": [{"source": "/x", "title_id": "%08X" % tile.title_id, "file": "f", "size": 2e9}],
+                "apps": [{"title": "DashLaunch", "title_id": 0, "folder": "\\App", "executable": "x.xex", "drive": "Hdd1"}],
+                "updates": [(tile.name, tile.title_id, 8, 0)]}
+        self.window._show_overview(data)
+        self.window._show_overview(data)                         # a second reading keeps the tool rows alive
+        self.assertTrue(self.window.tool_rows[0].isVisibleTo(self.window.pages.widget(1)))
+        texts = " ".join(label.text() for label in self.window.pages.widget(1).findChildren(self.m.QLabel))
+        for expected in ("5.1", "NetISOHub", "JRPC2", "DashLaunch", "8"):
+            self.assertIn(expected, texts)
+        self.assertIn("5.1", self.window.deck_space.text())          # the free space under the games too
+        self.window._show_overview("timed out")
+        self.assertEqual(self.window.deck_space.text(), "")
+
+    def test_plugin_editor_opens_inside_the_console_page(self):
+        raw = b"[Plugins]\r\nplugin1 = Hdd:\\xbdm.xex\r\n"
+        with mock.patch.object(self.m.App, "_refresh_console"):
+            self.window._on_plugineditor(("/Hdd1/launch.ini", raw, {"Hdd:\\xbdm.xex": True}, None))
+            editor = self.window.plugin_editor
+            self.assertTrue(editor.isVisibleTo(self.window.pages.widget(1)))   # in the page, not a window
+            self.assertFalse(editor.isWindow())
+            self.window._close_plugin_editor()
+        self.assertIsNone(self.window.plugin_editor)
+        self.assertTrue(self.window.console_scrolls[2].isVisibleTo(self.window.pages.widget(1)))
+
+    def test_settings_tools_open_in_the_page_and_the_log_is_a_window(self):
+        w = self.window
+        w._edit_logins("logins", self.m.LOGIN_KEYS)
+        dialog = w.docked[3]
+        self.assertFalse(dialog.isWindow())
+        self.assertTrue(dialog.isVisibleTo(w.pages.widget(3)))
+        w._show_page(3)
+        w._hint_back()                                   # B closes the tool before leaving the page
+        self.assertNotIn(3, w.docked)
+        self.assertEqual(w.pages.currentIndex(), 3)
+        self.assertTrue(w.pages.widget(3).layout().itemAt(1).widget().isVisibleTo(w.pages.widget(3)))
+        self.assertTrue(w.log_window.isWindow())
+        w.log_toggle.setChecked(True)
+        self.assertFalse(w.log_window.isHidden())
+        w.log_window.close()
+        self.assertFalse(w.log_toggle.isChecked())       # closing the window unticks its switch
+        w._log("hello")
+        self.assertIn("hello", w.log.toPlainText())
+
+    def test_shelf_draws_the_sharp_cover_when_there_is_one(self):
+        carousel, item = self.window.carousel, self.window.grid.item(0)
+        big = self.m.QPixmap(self.m.COVER_BIG)
+        carousel.big = lambda *_key: big
+        carousel.sharp.clear()
+        self.assertEqual(carousel._pixmap(item).size(), self.m.COVER_BIG)
+        carousel.big = lambda *_key: None                     # no file: the grid's cover
+        carousel.sharp.clear()
+        self.assertEqual(carousel._pixmap(item).size(), self.m.COVER)
+
+    def test_letter_keys_follow_the_page(self):
+        with mock.patch.object(self.m.App, "_capture") as capture:
+            self.window._show_page(0)
+            self.window._letter("X")
+            capture.assert_called_once()
+
+    def test_pages_and_the_last_log_line(self):
+        self.window.pivots[2].click()
+        self.assertEqual(self.window.pages.currentIndex(), 2)
+        self.assertTrue(self.window.capture_button.isVisibleTo(self.window.pages.currentWidget()))
+        self.window._show_page(0)
+        self.assertTrue(self.window.pivots[0].isChecked())
+        self.window._show_log_line("12:00:00  hello <b>")
+        self.assertIn("hello &lt;b>", self.window.last_line.text())
+
     def test_send_tile_sends_one_game_only(self):
         tile = self.window.tiles[0]
         self.window.console_ip.setText("192.168.1.50")
@@ -454,20 +592,24 @@ class QtWindowTests(unittest.TestCase):
     def test_god_install_sends_each_disc_and_checks_space(self):
         tile = self.window.tiles[0]
         self.window.console_ip.setText("192.168.1.50")
-        with mock.patch.object(self.m.netiso_xbdm, "drive_free", return_value=10), \
-                mock.patch.object(self.m, "inform") as inform, \
-                mock.patch.object(self.m.netiso_godwrite, "install_over_ftp") as install:
-            self.window._install_god(tile)
-        inform.assert_called_once()                       # 10 bytes free: refused before anything is sent
-        install.assert_not_called()
-        with mock.patch.object(self.m.netiso_xbdm, "drive_free", return_value=None), \
-                mock.patch.object(self.m, "ask", return_value=True), \
-                mock.patch.object(self.m.netiso_console, "connect"), \
-                mock.patch.object(self.m.netiso_godwrite, "install_over_ftp") as install:
-            self.window._install_god(tile)
-            self.pump(lambda: not self.window.busy)
-        self.assertEqual(install.call_count, len(tile.games))
-        self.assertEqual(install.call_args[0][1], tile.games[-1].path)
+        box, buttons = self.window._god_box(tile, 1 << 30, [("Hdd1", 10, 99), ("Usb0", 2 << 30, 99), ("Usb1", None, None)])
+        self.assertEqual({drive: button.isEnabled() for button, drive in buttons.items()},
+                         {"Hdd1": False, "Usb0": True, "Usb1": True})     # too small, fits, unknown
+        self.assertIn("2.0", box.text())
+        free = {"HDD:\\": 10, "USB0:\\": 2 << 30}
+        root = [("Hdd1", True), ("Usb0", True), ("System", True)]
+        for picked, folder in ((None, None), ("Usb0", "/Usb0/Games"), ("Hdd1", "/Hdd1/Games")):
+            with mock.patch.object(self.m.netiso_xbdm, "drive_space", side_effect=lambda host, drive: (free[drive], 99)), \
+                    mock.patch.object(self.m.netiso_console, "list_dir", return_value=root), \
+                    mock.patch.object(self.window, "_choose_drive", return_value=picked) as choose, \
+                    mock.patch.object(self.m.netiso_console, "connect"), \
+                    mock.patch.object(self.m.netiso_godwrite, "install_over_ftp") as install:
+                self.window._install_god(tile)
+                self.pump(lambda: choose.called and not self.window.busy)
+            self.assertEqual(choose.call_args[0][2], [("Hdd1", 10, 99), ("Usb0", 2 << 30, 99)])
+            self.assertEqual(install.call_count, len(tile.games) if picked else 0)
+            if picked:
+                self.assertEqual(install.call_args[0][1:3], (tile.games[-1].path, folder))
 
     def test_apps_window_lists_plugins_and_apps(self):
         self.window.console_ip.setText("192.168.1.50")

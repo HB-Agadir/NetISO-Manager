@@ -1,5 +1,78 @@
 # Changelog
 
+## 2.1.3
+
+Tested on a real console (RGH Slim, dashboard 17559, Aurora 0.7b.2) unless marked otherwise.
+
+### A new look
+
+- **Four pages instead of three columns:** games, console, capture and settings, in a bar at the top. A dark theme with Xbox green, animated green waves in the background (they can be switched off in the settings), and the chosen game's cover, blurred, behind the window.
+- **Connection ring in the header:** four quarters for the PC server, the console plugin, FTP and xbdm, checked every 15 seconds. "Xbox ready" when the console answers.
+- **Bottom bar:** the page's actions as A, X, Y and B (click them or press the letter), the last log line and the server's state. B first closes a tool open in the page, then goes back to the games.
+- **Tools open inside their page,** in the room on the right, instead of windows over the window: the setup test, the plugin's drive choice, the console's screen, data to install, the plugin editor, the logins and the console folders. Back (or B) closes them.
+- **The log** is now a small window of its own, switched on in the settings ("Log window"). The bottom bar still shows the last line.
+
+### Games page
+
+- **Play:** a click starts the game on the console. The tile is sent if it is missing, then Aurora launches the game. Tested with Braid: it started on the TV, read from the PC.
+- **The shelf (carousel):**
+  - covers drawn from XboxUnity's full 440x600 picture, so they are sharp;
+  - covers turned in an arc, with a green frame around the chosen one;
+  - the name in a bar with the previous and next arrows.
+- **The motion:**
+  - holding an arrow glides through the games instead of freezing, then jumping;
+  - the frame and the name fade in;
+  - drawing a frame went from 53 to about 18 ms.
+- **Under the shelf:**
+  - where the game is read from;
+  - the actions for the chosen game: Play, Capture, Clip, Tile, Change disc (games with several discs), Install (hidden for XBLA and installed games), More;
+  - the free space on the console.
+
+### Console page
+
+Read from the console in one pass (0.7 s on the test console):
+
+- **Storage:** free space and size of the hard disk and each USB drive, in red under 10 % free.
+- **Plugins:** the five DashLaunch slots, with whether each plugin is loaded, not loaded or missing, and the plugins loaded by NetISOHub.
+- **Updates and DLC:**
+  - title updates Aurora downloaded but did not turn on, for example Call of Duty Advanced Warfare TU 17 and Black Ops III TU 8 on the test console;
+  - the DLC of each game;
+  - the apps.
+- **Check update and DLC:** right-click a game (or More). For each disc it shows the update the console really loads, one downloaded but not turned on, the latest one on XboxUnity for that exact disc, and the DLC installed.
+
+### Plugins
+
+- **Plugin editor:** "Edit plugins" (or Y) on the console page.
+  - Change the order of the five slots, empty one, or add a `.xex` from the PC: it is copied and checked into the drive's `Plugins` folder.
+  - Conflicts are shown in red: a plugin loaded twice, a missing file, NetUsb360 not in slot 1, NetISO.xex next to NetISO360.xex.
+  - `launch.ini` is backed up to `launch.ini.netiso.bak` before each save, and can be restored with one click.
+  - The editor read the test console's real `launch.ini`. A save from the editor was not tried on the console.
+- **NetISOHub (new, ships with the app):** one DashLaunch slot that loads any number of plugins listed in `plugins.ini` next to it, and writes `hub_log.txt`.
+  - Tested on the console: it loaded JRPC2 ("1 loaded, 0 failed"), which freed a slot.
+  - The editor shows its list and installs it.
+  - Only one plugin was tried through the hub so far.
+- **Plugin install:** choose the hard disk or the USB stick. A plugin already on the hard disk can be moved to the stick. Not tried on the console.
+
+### Install and back up
+
+- **GOD install:** pick the console drive (hard disk or each USB drive), with its free space. A drive too small for the game cannot be picked. The drives and their free space were read on the test console. Installing a game to USB was not tried.
+- **Back up my DLC to the PC:** copies every DLC on the console (hard disk and USB) to a PC folder, in `<TitleID>\00000002\`, each file checked by CRC. A second backup copies only the new ones.
+  - Tested on the console: it found 19 DLC (14.9 GB) and copied one (6.2 MB), checked.
+  - A full backup was not run.
+
+### Capture page
+
+- The last screenshot big, the recent clips with "Open", the live preview and the live sound.
+- **Empty the console's clips** now sits under the record button, with what it does. By default it only deletes clips already on the PC. Not tried on the console with this version.
+
+### Known issues
+
+- A title update that Aurora downloaded must be turned on in Aurora. The app says so but has no button for it.
+- It was not checked that a turned-on title update is loaded when the game is started from the PC.
+- `launch.ini` stays where it was. A console with no hard disk at all is still not covered.
+- The Arabic layout (right to left) was not reviewed with the new look.
+- On screens scaled to 125 % or more, the side covers of the shelf were not checked for sharpness.
+
 ## 2.1.2
 
 Tested on a real console (RGH, Aurora 0.7b.2) unless marked otherwise.

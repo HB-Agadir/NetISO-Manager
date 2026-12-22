@@ -107,6 +107,7 @@ class XbdmTests(unittest.TestCase):
     def test_free_space_in_one_or_several_lines(self):
         self.fake.free = 10_790_000_000
         self.assertEqual(netiso_xbdm.drive_free("127.0.0.1"), 10_790_000_000)
+        self.assertEqual(netiso_xbdm.drive_space("127.0.0.1"), (10_790_000_000, (1 << 32) + 1))
         self.fake.multiline = True
         self.assertEqual(netiso_xbdm.drive_free("127.0.0.1"), 10_790_000_000)
 

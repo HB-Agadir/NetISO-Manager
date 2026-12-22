@@ -151,6 +151,121 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(games[0]["drive"], "Hdd1")
 
 
+class TitleUpdateTests(UsageTests):
+    """Rows as Aurora wrote them on HB's console (2026-12-21): signed IDs, rounded sizes, one live path."""
+
+    def content_db(self):
+        content = sqlite3.connect(":memory:")
+        content.executescript("""
+            CREATE TABLE MountedDevices (DeviceId, DeviceName, VirtualRoot, MountPoint);
+            CREATE TABLE TitleUpdates (Id, DisplayName, FileName, LiveDeviceId, LivePath, TitleId, MediaId,
+                                       BaseVersion, Version, Hash, BackupPath, FileSize);
+            INSERT INTO MountedDevices VALUES ('DEV1', 'Hdd1', '', 'Hdd1:');
+            INSERT INTO TitleUpdates VALUES (1, 'BO3 TU 1', 'tu00000005_00000000', 'DEV1',
+                '\\Content\\0000000000000000\\4156091D\\000B0000\\', 1096157469, 867750061, 5, 1, 'a', '', '50.8 MB');
+            INSERT INTO TitleUpdates VALUES (2, 'BO3 TU 8', 'tu00000005_00000000', 'DEV1',
+                '\\Content\\0000000000000000\\4156091D\\000B0000\\', 1096157469, 867750061, 5, 8, 'b', '', '111.3 MB');
+            INSERT INTO TitleUpdates VALUES (3, 'Other disc', 'tu1', 'DEV1', '\\x\\', 1096157469, -5, 5, 9, 'c', '', '1.0 MB');
+        """)
+        return self.dump(content)
+
+    def test_updates_of_this_disc_newest_first(self):
+        updates = k.aurora_updates(self.content_db(), 0x4156091D, 0x33B8D0AD)
+        self.assertEqual([u["version"] for u in updates], [8, 1])
+        self.assertEqual(updates[0]["live"], "/Hdd1/Content/0000000000000000/4156091D/000B0000/tu00000005_00000000")
+
+    def test_all_updates_at_once_match_the_per_disc_reading(self):
+        every = k.all_aurora_updates(self.content_db())
+        self.assertEqual(every[(0x4156091D, 0x33B8D0AD)], k.aurora_updates(self.content_db(), 0x4156091D, 0x33B8D0AD))
+        self.assertEqual([u["version"] for u in every[(0x4156091D, 0xFFFFFFFB)]], [9])   # signed -5 read as unsigned
+
+    def test_active_update_is_the_one_whose_size_matches_the_live_file(self):
+        updates = k.aurora_updates(self.content_db(), 0x4156091D, 0x33B8D0AD)
+        ftp = mock.Mock()
+        ftp.size.return_value = int(50.8 * (1 << 20))
+        self.assertEqual(k.active_update(ftp, updates)["version"], 1)
+        ftp.size.side_effect = k.ftplib.error_perm("550 File not found")
+        self.assertIsNone(k.active_update(ftp, updates))
+
+    def test_latest_update_reads_xboxunity_for_this_media_id(self):
+        answer = {"MediaIDS": [{"MediaID": "33B8D0AD", "Updates": [{"Version": "3"}, {"Version": "8"}]},
+                               {"MediaID": "11111111", "Updates": [{"Version": "20"}]}]}
+        with mock.patch.object(k, "fetch", return_value=json.dumps(answer).encode()):
+            self.assertEqual(k.latest_update(0x4156091D, 0x33B8D0AD), 8)
+            self.assertEqual(k.latest_update(0x4156091D, 0x22222222), 0)
+
+
+class PluginSlotTests(unittest.TestCase):
+    INI = ("[Paths]\r\nDefault = Hdd:\\Aurora\\Aurora.xex\r\n\r\n[Plugins]\r\nplugin1 = Hdd:\\xbdm.xex\r\n"
+           "plugin2 = Hdd:\\Apps\\NetISO360.xex\r\nplugin3 = \r\n\r\n[Settings]\r\nliveblock = true\r\n")
+
+    def test_reads_five_slots(self):
+        self.assertEqual(k.plugin_slots(self.INI), ["Hdd:\\xbdm.xex", "Hdd:\\Apps\\NetISO360.xex", "", "", ""])
+
+    def test_writes_slots_keeping_every_other_line(self):
+        values = ["Usb:\\NetUsb360.xex", "Hdd:\\xbdm.xex", "", "Hdd:\\Apps\\NetISO360.xex", ""]
+        text = k.set_plugin_slots(self.INI, values)
+        self.assertEqual(k.plugin_slots(text), values)
+        self.assertIn("Default = Hdd:\\Aurora\\Aurora.xex\r\n", text)
+        self.assertTrue(text.endswith("[Settings]\r\nliveblock = true\r\n"))
+        self.assertLess(text.index("plugin5"), text.index("[Settings]"))     # new lines stay inside [Plugins]
+        self.assertNotIn("\n\n", text.replace("\r\n", "\n").split("[Settings]")[0].split("plugin5")[1][:3])
+
+    def test_adds_a_plugins_section_when_there_is_none(self):
+        text = k.set_plugin_slots("[Paths]\nDefault = x\n", ["Hdd:\\a.xex", "", "", "", ""])
+        self.assertEqual(k.plugin_slots(text)[0], "Hdd:\\a.xex")
+        self.assertIn("Default = x\n", text)
+
+    def test_conflicts(self):
+        values = ["Hdd:\\xbdm.xex", "Usb:\\NetUsb360.xex", "Hdd:\\Apps\\NetISO.xex",
+                  "Hdd:\\Apps\\NetISO360.xex", "Usb:\\xbdm.xex"]
+        problems = k.plugin_conflicts(values, {"Hdd:\\xbdm.xex": False})
+        self.assertEqual(len(problems), 4)    # xbdm twice, xbdm missing, NetUsb360 not first, NetISO twice
+        self.assertEqual(k.plugin_conflicts(["Usb:\\NetUsb360.xex", "Hdd:\\xbdm.xex", "", "", ""]), [])
+
+    def test_hub_list(self):
+        values = ["Usb:\\X360Remap.xex", "Hdd:\\xbdm.xex", "", "", "Hdd:\\Plugins\\NetISOHub.xex"]
+        self.assertEqual(k.hub_slot(values), 4)
+        self.assertIsNone(k.hub_slot(values[:4] + [""]))
+        self.assertEqual(k.hub_list_path(values[4]), "/Hdd1/Plugins/plugins.ini")
+        text = k.hub_text(["Hdd:\\JRPC2.xex", "Usb:\\A.xex"])
+        self.assertEqual(k.hub_entries(text + "\r\n# note\r\n  \r\n"), ["Hdd:\\JRPC2.xex", "Usb:\\A.xex"])
+        problems = k.hub_conflicts(values, ["Hdd:\\xbdm.xex", "Usb:\\NetUsb360.xex", "NetISOHub.xex",
+                                            "Hdd:\\JRPC2.xex", "Usb:\\JRPC2.xex"], {"Hdd:\\JRPC2.xex": False})
+        self.assertEqual(len(problems), 5)   # xbdm in a slot too, NetUsb360, itself, JRPC2 missing, JRPC2 twice
+        self.assertEqual(k.hub_conflicts(values, ["Hdd:\\JRPC2.xex"]), [])
+
+    def test_save_keeps_a_backup_first(self):
+        ftp = mock.Mock()
+        with mock.patch.object(k.netiso_console, "write_file") as write:
+            k.write_launch_ini(ftp, "/Hdd1/launch.ini", b"old", "new")
+        self.assertEqual([c.args[1:] for c in write.call_args_list],
+                         [("/Hdd1/launch.ini.netiso.bak", b"old"), ("/Hdd1/launch.ini", b"new")])
+
+
+class DlcBackupTests(unittest.TestCase):
+    def test_copies_each_dlc_in_console_layout_and_skips_what_is_there(self):
+        listing = {"/": [("Hdd1", True), ("Usb0", True), ("System", True)],
+                   "/Hdd1/Content/0000000000000000": [("57520802", True), ("notes.txt", False)],
+                   "/Hdd1/Content/0000000000000000/57520802/00000002": [("A", False), ("B", False), ("Sub", True)],
+                   "/Usb0/Content/0000000000000000": [("454109BA", True)],
+                   "/Usb0/Content/0000000000000000/454109BA/00000002": [("HD", False)]}
+        sizes = {"A": 3, "B": 5, "HD": 7}
+        ftp = mock.Mock()
+        ftp.size.side_effect = lambda path: sizes[path.rsplit("/", 1)[1]]
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(k.netiso_console, "list_dir", side_effect=lambda f, path: listing.get(path, [])), \
+                mock.patch.object(k, "download_verified") as download:
+            existing = os.path.join(folder, "57520802", "00000002", "A")
+            os.makedirs(os.path.dirname(existing))
+            with open(existing, "wb") as f:
+                f.write(b"abc")
+            self.assertEqual(k.backup_dlc(ftp, folder), (2, 1, 12))
+            targets = sorted(call.args[2] for call in download.call_args_list)
+            self.assertEqual(targets, sorted([os.path.join(folder, "454109BA", "00000002", "HD"),
+                                              os.path.join(folder, "57520802", "00000002", "B")]))
+
+
 class AppsTests(UsageTests):
     def test_apps_are_entries_outside_game_groups_or_in_app_scan_paths(self):
         content = sqlite3.connect(":memory:")

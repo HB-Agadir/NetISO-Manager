@@ -121,8 +121,8 @@ def _xbdm_dirlist(self, path):
         entries.append((name.group(1), size, "directory" in line[name.end():].split()))   # after the name: a file may be called "directory"
 
 
-def _xbdm_drive_free(self, drive):
-    """Free bytes of a drive, or None when xbdm does not say (never an error: it only decorates the log)."""
+def _xbdm_drive_space(self, drive):
+    """(free bytes, total bytes) of a drive, each None when xbdm does not say (never an error)."""
     try:
         self._send('drivefreespace name="%s"' % drive)
         line = self._expect("20")
@@ -135,12 +135,15 @@ def _xbdm_drive_free(self, drive):
                 lines.append(more)
             line = " ".join(lines)
     except XbdmError:
+        return None, None
+
+    def value(*keys):
+        for key in keys:
+            lo, hi = _hex(line, key + "lo"), _hex(line, key + "hi")
+            if lo is not None:
+                return ((hi or 0) << 32) | lo
         return None
-    for key in ("totalfreebytes", "freebytes", "freetocallerbytes"):
-        lo, hi = _hex(line, key + "lo"), _hex(line, key + "hi")
-        if lo is not None:
-            return ((hi or 0) << 32) | lo
-    return None
+    return value("totalfreebytes", "freebytes", "freetocallerbytes"), value("totalbytes")
 
 
 def _xbdm_running(self):
@@ -160,7 +163,8 @@ def _xbdm_running(self):
 
 Xbdm.running = _xbdm_running
 Xbdm.dirlist = _xbdm_dirlist
-Xbdm.drive_free = _xbdm_drive_free
+Xbdm.drive_space = _xbdm_drive_space
+Xbdm.drive_free = lambda self, drive: _xbdm_drive_space(self, drive)[0]
 
 
 def put_file(host, path, data, timeout=6):
@@ -184,6 +188,15 @@ def drive_free(host, drive="HDD:\\", timeout=3):
             return xbdm.drive_free(drive)
     except (OSError, XbdmError):
         return None
+
+
+def drive_space(host, drive="HDD:\\", timeout=3):
+    """(free bytes, total bytes) of a console drive, (None, None) when xbdm does not answer."""
+    try:
+        with Xbdm(host, timeout) as xbdm:
+            return xbdm.drive_space(drive)
+    except (OSError, XbdmError):
+        return None, None
 
 
 def get_file(host, path, timeout=6):
