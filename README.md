@@ -10,7 +10,7 @@ Your games stay on the PC. They show up in Aurora like installed games, with the
 
 **[Download the latest version](https://github.com/HB-Agadir/NetISO-Manager/releases/latest)** · Free and open source (GPL-3.0) · [Support the project on Ko-fi](https://ko-fi.com/x360remap)
 
-![The games page: your library on a shelf, Play and the actions](docs/screenshots/2.1.3/games.png)
+![The games page: your library on a shelf, Play and the actions](docs/screenshots/2.2.0/games.png)
 
 ## What you can do
 
@@ -19,10 +19,13 @@ Your games stay on the PC. They show up in Aurora like installed games, with the
 - One tile per game in Aurora, with its cover. Multi-disc games get one tile and a disc choice.
 - **Play** in the app: the game starts on the console, read from the PC.
 - About twice the read speed of the stock NetISO setup (8.9 MB/s measured against 4.1).
+- Your library on a shelf, in six animated styles, or as a grid or a list.
+
+![The six styles of the game shelf](docs/screenshots/2.2.0/shelf-styles.png)
 
 **See and look after the console**
 
-![The console page: storage, plugins, updates and DLC](docs/screenshots/2.1.3/console.png)
+![The console page: storage, plugins, updates and DLC](docs/screenshots/2.2.0/console.png)
 
 - Free space on the hard disk and each USB drive.
 - The DashLaunch plugins, loaded or not, and an editor for `launch.ini`, with a backup before each save.
@@ -31,17 +34,28 @@ Your games stay on the PC. They show up in Aurora like installed games, with the
 - Install a game on the console as Games on Demand, on the hard disk or a USB drive.
 - Back up all the console's DLC to the PC, each file checked.
 
-![The plugin editor, inside the console page](docs/screenshots/2.1.3/plugin-editor.png)
+![The plugin editor, inside the console page](docs/screenshots/2.2.0/plugin-editor.png)
+
+**Emulators and apps**
+
+![The install helper for emulators and apps](docs/screenshots/2.2.0/emulators.png)
+
+- Not a store: the app knows a list of scene projects, where their files come from and where they go on the console. Most install in one click, from the author's own release, checked before the copy.
+- Give it an archive you downloaded: it says what it is and puts an app in the right place.
+- Sends your own games to the folder the emulator reads. No game, BIOS or key is supplied.
 
 **Capture**
 - Screenshots of the console's exact picture (1280x720 PNG), clips with sound, a small live preview and live sound on the PC.
 
 **Made to be easy**
-- One-click plugin setup on the console. "Test my setup" says what to fix.
+- A guided first installation in five steps, each ticked only when it really works. "Test my setup" says what to fix.
+
+![The guided first installation](docs/screenshots/2.2.0/first-installation.png)
+
 - Finds the console on the network and follows the PC's address when the router changes it.
 - Plays a game on the PC in the Xenia emulator (not included) in one click.
-- Interface in English, French and Arabic.
-- The only Internet access: the version check on GitHub and the covers and title updates from XboxUnity. Nothing about you is sent.
+- Interface in English, French, Arabic and Brazilian Portuguese.
+- Internet access: the version check and the emulators and apps on GitHub, the catalogue of xenosworks' Homebrew App Store, and the covers and title updates from XboxUnity. Nothing about you is sent.
 
 ## Download
 
@@ -49,7 +63,7 @@ Get `NetISOManager-<version>-x64.msi` from the [releases page](https://github.co
 
 Windows may show an "unknown publisher" warning because the installer is not signed: click "More info", then "Run anyway".
 
-The user guide opens from the app. It is also in [docs/Guide_en.html](docs/Guide_en.html) and [docs/Guide_fr.html](docs/Guide_fr.html).
+The user guide opens from the app. It is also in [docs/Guide_en.html](docs/Guide_en.html), [docs/Guide_fr.html](docs/Guide_fr.html) and [docs/Guide_pt.html](docs/Guide_pt.html).
 
 ## Requirements
 
@@ -60,10 +74,12 @@ The user guide opens from the app. It is also in [docs/Guide_en.html](docs/Guide
 
 ## Quick start
 
+The app walks you through these steps the first time it opens.
+
 1. Install and open NetISO Manager.
 2. Add the folders that hold your games.
 3. Enter the console's IP address (or click Find), with Aurora open on the console.
-4. On the console page, click "Install the plugin on the console" and restart the console. This is done once.
+4. On the console page, click "Install the plugin on the console" and switch the console fully off, then on: leaving Aurora does not reload plugins. This is done once.
 5. Click "Sync with Aurora".
 6. In Aurora, add `Hdd1:\NetISO` to the game scan paths with a depth of at least 2, then run a scan. This is done once.
 7. Launch a game from Aurora, or click Play in the app.
@@ -93,7 +109,7 @@ Technical details, including the obstacles met along the way, are in [docs/NOTES
 - TCP port 4323 is fixed by the plugin. If another program holds it (an antivirus, for instance), the server cannot start.
 - Speed is capped by the console's 100 Mbit/s Ethernet port.
 - The live preview is small (320x180, 15 images a second): it is for seeing the screen from the PC, not for playing.
-- A title update Aurora downloaded must be turned on in Aurora. Whether title updates apply to games started from the PC has not been checked yet.
+- A title update Aurora downloaded must be turned on in Aurora. The console may still refuse to apply it: on the test console, update 17 of Call of Duty: Advanced Warfare was ignored, both from the PC and from the hard disk.
 - The disc of a multi-disc game is chosen when it starts. Switching disc without leaving the game is not possible.
 - Tested on a single console: Trinity, dashboard 17559, Aurora 0.7b.2.
 
@@ -126,6 +142,7 @@ NetISO Manager makes other people's work easier to use. It would not exist witho
 - **Team Phoenix**, for Aurora, its script system and its web server, used here to clean up the game list, read the title updates and start games.
 - **iliazeus**, for [iso2god-rs](https://github.com/iliazeus/iso2god-rs) (MIT licence): the Games on Demand install follows it byte for byte. Its licence ships in `app/plugin/`.
 - **XboxUnity**, for the covers and the title update list.
+- **xenosworks**, for the signed catalogue of the [Homebrew App Store](https://github.com/xenosworks/homebrew-app-store) (MIT licence), which the emulators and apps page reads, and the authors of every project listed there.
 - The **Xenia** team, for the emulator the app can start, and for its documentation of the console's graphics formats, used by the screenshots and clips.
 - **Warranty Voider (zeroKilo)** and **SaveEditors**, for XEXLoaderWV, and the **Ghidra** team: the tools that made it possible to understand how to talk to the plugin.
 - The authors of **xkelib**, used to build the launcher and the console modules.

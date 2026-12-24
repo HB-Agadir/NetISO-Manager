@@ -39,7 +39,7 @@ from netiso_i18n import tr
 CONTENT_ROOT = "/Hdd1/Content/0000000000000000"
 COVERS_API = "https://xboxunity.net/api/Covers/%08X"
 SYSTEM_DRIVES = {"Game", "System", "OnBoardMU", "HddX", "Flash"}
-FTP_TO_DEVICE = {"Hdd1": "\\Device\\Harddisk0\\Partition1"}
+FTP_TO_DEVICE = {"Hdd1": "\\Device\\Harddisk0\\Partition1", "Usb0": "\\Device\\Mass0"}   # both started from on HB's console
 STFS_MAGICS = (b"LIVE", b"PIRS", b"CON ")
 CONTENT_TYPES = {0x000B0000: "title_update", 0x00000002: "dlc", 0x000D0000: "arcade"}
 CHUNK = 1024 * 1024
@@ -255,17 +255,19 @@ def console_overview(ftp, host, discs):
 
     discs: [(name, title_id, media_id)] of the library. Returns {"drives": drive_spaces(), "loaded": modules or None,
     "slots": 5 launch.ini paths ("" when empty, [] without launch.ini), "present": plugin_presence(),
-    "hub": plugins.ini entries or None, "dlc": console_dlc(), "apps": apps_from_db() or None,
+    "hub": plugins.ini entries or None, "restart": restart_pending(), "dlc": console_dlc(), "apps": apps_from_db() or None,
     "updates": [(name, title_id, newest version fetched, version active or 0)] for the library discs Aurora
     fetched an update for}."""
     loaded = loaded_modules(host)
     ini_path, raw = find_launch_ini(ftp)
     slots = plugin_slots(raw.decode("latin-1")) if raw else []
-    hub = None
+    hub, hub_log = None, b""
     index = hub_slot(slots)
     if index is not None:
         text = netiso_console.read_file(ftp, hub_list_path(slots[index]))
         hub = hub_entries(text.decode("latin-1")) if text else []
+        hub_log = netiso_console.read_file(ftp, hub_list_path(slots[index]).replace("plugins.ini", "hub_log.txt")) or b""
+    present = plugin_presence(ftp, [s for s in slots if s] + list(hub or []))
     content = netiso_console.read_file(ftp, netiso_console.AURORA_CONTENT_DB)
     settings = netiso_console.read_file(ftp, netiso_console.AURORA_SETTINGS_DB)
     apps = apps_from_db(content, settings) if content and settings else None
@@ -277,7 +279,8 @@ def console_overview(ftp, host, discs):
             active = active_update(ftp, found)
             updates.append((name, title_id, found[0]["version"], active["version"] if active else 0))
     return {"drives": drive_spaces(ftp, host), "loaded": loaded, "slots": slots,
-            "present": plugin_presence(ftp, [s for s in slots if s] + list(hub or [])), "hub": hub,
+            "present": present, "hub": hub,
+            "restart": restart_pending(slots, present, loaded, hub, hub_log.decode("latin-1")),
             "dlc": console_dlc(ftp), "apps": apps, "updates": updates}
 
 
@@ -466,12 +469,6 @@ GAME_GROUPS = {1, 2, 4}
 APP_WORDS = ("app", "homebrew", "emulat", "tool", "util")
 
 
-def plugin_lines(text):
-    """[(slot, DashLaunch path)] of the filled [Plugins] lines of launch.ini."""
-    return [(slot.group(1).split("=")[0].strip(), slot.group(2))
-            for _n, slot, _kind in netiso_console._plugin_slots(text) if slot.group(2)]
-
-
 PLUGIN_SLOTS = 5
 BACKUP_SUFFIX = ".netiso.bak"
 
@@ -552,6 +549,17 @@ def hub_list_path(hub_path):
 def hub_entries(text):
     """The plugins a plugins.ini lists, in order (what the hub skips is left out: blank lines, ; and # comments)."""
     return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith((";", "#"))]
+
+
+def restart_pending(slots, present, loaded, entries, hub_log):
+    """True when the console still runs the plugins of an older start: leaving Aurora does not reload them.
+    The hub writes hub_log.txt at each start, so its lines are compared, not dates: the console's clock can be wrong."""
+    if loaded is not None and any(present.get(path) and _plugin_name(path) not in loaded for path in slots if path):
+        return True
+    if entries is None or present.get(slots[hub_slot(slots)]) is False:
+        return False
+    started = re.findall(r"^(?:OK (.+?)|FAILED (.+?) \(\\.*\) 0x[0-9A-F]+)\s*$", hub_log, re.M)
+    return [ok or failed for ok, failed in started] != entries
 
 
 def hub_text(entries):
@@ -665,30 +673,6 @@ def install_plugin_file(ftp, local_path, device):
     ini_path = "%s\\Plugins\\%s" % (device, os.path.basename(local_path))
     upload_verified(ftp, local_path, netiso_console.ini_to_ftp_path(ini_path))
     return ini_path
-
-
-def console_apps(ftp, loaded=None, skip_folder="\\NetISO"):
-    """What the running Aurora shows of the console's plugins and applications.
-
-    Returns (launch.ini path or None, plugins, apps). plugins: [{"slot", "path", "name", "present", "loaded"}];
-    present is None when the path's drive is unknown, loaded None when xbdm said nothing (loaded_modules).
-    """
-    plugins = []
-    ini_path, text = find_launch_ini(ftp)
-    if ini_path:
-        for slot, path in plugin_lines(text.decode("utf-8", "replace")):
-            name = path.replace("/", "\\").rsplit("\\", 1)[-1]
-            try:
-                present = _exists(ftp, netiso_console.ini_to_ftp_path(path))
-            except netiso_console.ConsoleError:
-                present = None
-            plugins.append({"slot": slot, "path": path, "name": name, "present": present,
-                            "loaded": None if loaded is None else name.lower() in loaded})
-    content = netiso_console.read_file(ftp, netiso_console.AURORA_CONTENT_DB)
-    settings = netiso_console.read_file(ftp, netiso_console.AURORA_SETTINGS_DB)
-    if content is None or settings is None:
-        raise TransferError(tr("aurora_db_missing"))
-    return ini_path, plugins, apps_from_db(content, settings, skip_folder)
 
 
 # ---- covers

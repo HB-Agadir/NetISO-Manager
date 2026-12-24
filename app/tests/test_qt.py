@@ -2,6 +2,8 @@
 
 import importlib.machinery
 import importlib.util
+import json
+import math
 import os
 import sys
 import tempfile
@@ -12,6 +14,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 try:
+    from PySide6.QtCore import QPointF
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 except ImportError:
     QApplication = None
@@ -60,15 +64,6 @@ class QtWindowTests(unittest.TestCase):
         editor.clear()
         self.assertFalse(editor.hub.isEnabled())
 
-    def test_storage_window_shows_a_bar_per_known_drive(self):
-        window = self.m.StorageWindow(self.window, [("Hdd1", 5 << 30, 234 << 30), ("Usb0", 20 << 30, 28 << 30),
-                                                    ("Usb1", None, None)])
-        self.addCleanup(window.close)
-        self.assertEqual(len(window.bars), 2)
-        self.assertEqual(window.bars[0].value(), round((229 << 30) * 1000 / (234 << 30)))
-        self.assertIn("chunk", window.bars[0].styleSheet())        # under 10 % free: red
-        self.assertEqual(window.bars[1].styleSheet(), "")
-
     def test_updates_text_names_what_to_do(self):
         tr = self.m.tr
         fetched = self.m.updates_text("BO3", {"active": None, "tu_files": [], "fetched": 8, "latest": 8, "dlc": []})
@@ -83,23 +78,24 @@ class QtWindowTests(unittest.TestCase):
                                                                    "latest": None, "dlc": []}))
 
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
+        self.dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)     # a worker thread may still be writing
         self.addCleanup(self.dir.cleanup)
         games = os.path.join(self.dir.name, "games")
         os.makedirs(games)
         for name, title in (("Halo Wars.iso", 0x4D5307F4), ("Blur.iso", 0x41560845)):
             make_iso(os.path.join(games, name), 0, make_xex(title, 0x1234, 1, 1))
         self.m.SETTINGS_PATH = os.path.join(self.dir.name, "settings.json")
+        self.m.TRACE_PATH = os.devnull
         self.m.netiso_iso.CHECKED_PATH = os.path.join(self.dir.name, "checked.json")
         self.m.save_settings(dict(self.m.DEFAULTS, folders=[games], autostart_server=False,
                                   welcome_shown=True, auto_detect=False, update_dismissed="v99"))
-        for name in ("_find_console", "_fetch_covers"):           # no network from the tests
+        for name in ("_find_console", "_fetch_covers", "_look_for_update"):           # no network from the tests
             patcher = mock.patch.object(self.m.App, name)
             patcher.start()
             self.addCleanup(patcher.stop)
         self.window = self.m.App()
         self.addCleanup(self.window.close)
-        self.pump(lambda: len(self.window.tiles) == 2)   # the scan writes in the folder removed after each test
+        self.pump(lambda: self.window.scanned is not None)   # the scan writes in the folder removed after each test
 
     def pump(self, until, seconds=10):
         end = time.time() + seconds
@@ -107,6 +103,75 @@ class QtWindowTests(unittest.TestCase):
             self.qt.processEvents()
             time.sleep(0.02)
         self.assertTrue(until())
+
+    def test_first_installation_ticks_only_what_works(self):
+        w = self.window
+        with mock.patch.object(self.m.App, "_check_links"), mock.patch.object(self.m.netiso_tools, "run_checks",
+                                                                              return_value=[("ok", "fine")]):
+            w.show()
+            w.console_ip.setText("192.0.2.9")
+            w._show_page(5)
+            page = w.start_page
+            self.assertEqual(page.done, {"folders": True, "console": False, "plugin": False, "restart": False, "play": False})
+            self.assertEqual(page.stack.currentIndex(), 1)          # the first step still to do
+            self.assertEqual(page.next.text(), self.m.tr("start_skip"))
+            w.links["ftp"] = True
+            page.refresh()
+            self.assertEqual(page.next.text(), self.m.tr("start_next"))
+            page.next.click()
+            self.pump(lambda: w.start_results is not None)
+            page.refresh()
+            self.assertTrue(page.done["plugin"])
+            w._setup_finished(("failed", "no USB drive"))
+            self.assertIn("no USB drive", w.start_note("plugin"))
+            w._server_event("client", "Console connected: 192.0.2.9")
+            w._server_event("played", "Blur")
+            self.pump(lambda: w.played == "Blur")
+            page.go(4)
+            self.assertTrue(all(page.done.values()))
+            self.assertIn("Blur", page.notes[4].text())
+            page.next.click()
+            self.assertEqual(w.pages.currentIndex(), 0)
+
+    def test_feedback_is_asked_once(self):
+        w = self.window
+        w._ask_feedback()
+        self.assertFalse(w.feedback_holder.isHidden())
+        with mock.patch.object(self.m.App, "_report_issue") as report:
+            w.feedback_no.click()
+        report.assert_called_once()
+        self.assertTrue(w.feedback_holder.isHidden())
+        w._ask_feedback()
+        self.assertTrue(w.feedback_holder.isHidden())
+        self.assertTrue(self.m.load_settings()["feedback_asked"])
+
+    def test_install_helper_says_where_things_go(self):
+        w = self.window
+        apps = [{"id": "emu", "name": "Emu", "kind": "emulators", "version": "2", "package": {"url": "u"}, "page": "p",
+                 "targets": [["roms", [".z64"], None]], "needs": "ROMs"},
+                {"id": "plug", "name": "Plug", "kind": "plugins", "version": "1", "package": {"url": "u"}, "manual": True}]
+        data = {"apps": apps, "problems": [], "installed": {"Hdd1": {}, "Usb0": {"emu": "1"}}, "console": "",
+                "drives": [("Hdd1", 5e9, 9e9), ("Usb0", 2e9, 9e9)],
+                "news": [{"name": "x/new", "page": "p", "sentence": "s", "license": "MIT", "date": "2026-12-01", "stars": 0}]}
+        with mock.patch.object(self.m.App, "_read_homebrew"):
+            w._show_homebrew()
+        dialog = w.docked[1]
+        texts = lambda: [b.text() for b in dialog.findChildren(self.m.QPushButton)]
+        w._on_homebrew((dialog, {}, data))
+        self.assertEqual(texts().count(self.m.tr("hb_install")), 1)     # the plugin is only linked
+        dialog.drive.setCurrentIndex(1)
+        self.qt.processEvents()
+        self.qt.sendPostedEvents(None, 52)                              # DeferredDelete of the first list
+        self.assertIn(self.m.tr("hb_update", version="2"), texts())
+        self.assertTrue(any("roms" in text for text in texts()))
+        w._on_homebrew((dialog, {}, dict(data, console="off")))
+        self.qt.sendPostedEvents(None, 52)
+        self.assertNotIn(self.m.tr("hb_update", version="2"), texts())  # nothing to click without a console
+        self.assertEqual(w.settings["guide_seen"], {"emu": "2", "plug": "1"})
+        with mock.patch.object(self.m.netiso_homebrew, "discard") as discard:
+            w._undock(1)
+            w._on_inspected((dialog, {}, {"kind": "app"}))              # the page was closed meanwhile
+        discard.assert_called_once()
 
     def test_record_button_follows_the_console_state(self):
         w = self.window
@@ -491,24 +556,151 @@ class QtWindowTests(unittest.TestCase):
         self.assertEqual(len(carousel._visible()), 1)
         carousel.grab()                                          # paints without error with one cover left
 
-    def test_background_follows_the_game_and_the_waves_switch(self):
+    def test_background_follows_the_game_and_the_chosen_scene(self):
         body = self.window.body
         self.window._select(0)
         self.assertIsNotNone(body.mood)                          # the chosen cover tints the room
-        self.window.waves.setChecked(False)
-        self.assertFalse(body.timer.isActive())
-        self.assertFalse(self.window.settings["waves"])
-        self.window.waves.setChecked(True)
-        self.assertTrue(body.timer.isActive())
         body.resize(800, 500)
-        body.grab()                                              # draws the room and the wave strips
-        self.assertEqual(len(body.strips), len(body.WAVES))
+        with mock.patch.object(self.m.sys.modules["netiso_scene"], "windows_animations", return_value=True):
+            for name, button in self.window.scene_buttons.items():
+                button.click()
+                body.grab()                                      # each draws without error, behind the glass
+                self.assertEqual(self.window._collect_settings()["background"], name)
+                self.assertEqual(body.timer.isActive(), name != "still")
+        with mock.patch.object(self.m.sys.modules["netiso_scene"], "windows_animations", return_value=False):
+            body.set_scene("rings")
+            self.assertFalse(body.timer.isActive())              # Windows asks for no animation
+
+    def test_the_opening_plays_once_and_any_key_only_skips_it(self):
+        w, m = self.window, self.m
+        with mock.patch.object(m, "windows_animations", return_value=False):
+            w.play_intro()
+            self.assertIsNone(w.findChild(m.Intro))
+        w.show()
+        with mock.patch.object(m, "windows_animations", return_value=True), mock.patch.object(m.App, "_play_on_console") as play:
+            w.play_intro()
+            w.play_intro()
+            self.assertEqual(len(w.findChildren(m.Intro)), 1)
+            intro = w.findChild(m.Intro)
+            w.grab()                                        # the first picture starts its clock
+            QTest.keyClick(intro, m.Qt.Key_A)
+            self.assertGreater(intro.seconds(), 2)
+            end = time.time() + 5
+            while w.findChild(m.Intro) is not None and time.time() < end:
+                QTest.qWait(20)
+        self.assertIsNone(w.findChild(m.Intro))
+        play.assert_not_called()
+
+    def test_last_times_games_show_before_the_disks_are_read(self):
+        m = self.m
+        names = [tile.name for tile in self.window.tiles]
+        self.assertTrue(names)
+        w = self.window              # both written again here: a window left by another test may have replaced them
+        m.save_settings(w._collect_settings())
+        m.netiso_iso.remember(w._library_path(), w._library_made_with(w.settings), w.tiles)
+        with mock.patch.object(m.App, "_scan"):
+            again = m.App()
+            self.addCleanup(again.close)
+            self.assertEqual([tile.name for tile in again.tiles], names)
+            self.assertEqual(again.grid.count(), len(names))
+
+    def test_the_library_is_remembered_before_the_long_check_ends(self):
+        w, m, seen = self.window, self.m, []
+        os.remove(w._library_path())
+        m.netiso_iso._checked.clear()
+        w.scanned = None
+        with mock.patch.object(m.netiso_iso, "check_iso", lambda _path: seen.append(os.path.exists(w._library_path()))):
+            w._scan()
+            self.pump(lambda: w.scanned is not None)
+        self.assertEqual(seen, [True, True])
+
+    def test_every_shelf_style_paints_picks_and_is_remembered(self):
+        w, m = self.window, self.m
+        w._set_view(2, "carousel")
+        shelf = w.carousel
+        shelf.resize(1200, 500)
+        for name in m.SHELF_STYLES:
+            w._set_shelf_style(name)
+            self.assertEqual(m.load_settings()["shelf_style"], name)
+            self.assertEqual(w.style_button.text(), m.tr("qt_shelf_" + name))
+            shelf.source.setCurrentRow(0)
+            shelf.sync(animate=False)
+            for d in (0.0, 0.5, 1.0):                # at rest, on the way, one place further
+                shelf.pos = d
+                shelf._redraw()
+                shelf.grab()
+            shelf.pos = 0.0
+            x, y, scale, turn, tilt, opacity, dark, _order = shelf._layout(0)
+            self.assertEqual((x, scale, turn, tilt, opacity, dark), (shelf.width() / 2, 1, 0, 0, 1, 0), name)
+            self.assertEqual(shelf._row_at(QPointF(x, y)), 0)                                  # the chosen one, in front
+            x, y = shelf._layout(1)[:2]
+            peek = shelf._cover_height() * 0.29          # what shows of the next card from under the chosen one
+            self.assertEqual(shelf._row_at(QPointF(x + (peek if name == "cards" else 0), y)), 1, name)    # the next one
+            for d in range(-5, 6):
+                self.assertEqual(shelf._layout(d)[3], shelf._layout(math.copysign(1, d))[3] if d else 0)
+        shelf.set_style("unknown")
+        self.assertEqual(shelf.style_name, "arc")
+
+    def test_the_old_waves_switch_becomes_a_background(self):
+        for old, expected in (({"waves": False}, "still"), ({"waves": True}, "waves"), ({}, "waves"),
+                              ({"waves": False, "background": "dust"}, "dust")):
+            with open(self.m.SETTINGS_PATH, "w", encoding="utf-8") as f:
+                json.dump(old, f)
+            self.assertEqual(self.m.load_settings()["background"], expected)
+
+    def test_support_page_opens_from_the_heart_and_shows_the_library(self):
+        w = self.window
+        self.pump(lambda: len(w.tiles) == 2)
+        w.heart.click()
+        self.assertEqual(w.pages.currentIndex(), 4)
+        self.assertFalse(any(pivot.isChecked() for pivot in w.pivots))
+        self.assertEqual(w.support_facts[0].text(), "2")
+        w.pages.widget(4).grab()
+        with mock.patch.object(self.m.webbrowser, "open") as opened:
+            w._open_donation_page()
+        opened.assert_called_once_with(self.m.DONATION_URL)
+        w._hint_back()
+        self.assertEqual(w.pages.currentIndex(), 0)
+        self.assertTrue(w.pivots[0].isChecked())
+
+    def test_the_heart_sends_its_bubbles_only_when_the_window_is_in_view(self):
+        w, rise = self.window, self.m.BubbleRise
+        with mock.patch.object(self.m, "windows_animations", return_value=True):
+            w._send_bubbles()
+            self.assertIsNone(w.body.findChild(rise))            # hidden window: later
+            w.show()
+            w._send_bubbles()
+            bubbles = w.body.findChild(rise)
+            self.assertIsNotNone(bubbles)
+            self.assertTrue(bubbles.testAttribute(self.m.Qt.WA_TransparentForMouseEvents))
+            bubbles.grab()
+            bubbles.deleteLater()
+        w.hide()
+
+    def test_changing_language_stops_the_sound_of_the_old_window(self):
+        session = self.window.audio_session = mock.Mock()
+        with mock.patch.object(self.m.App, "_toggle_audio") as again:
+            self.window._change_language("en" if self.m.netiso_i18n.language() != "en" else "fr")
+        self.pump(lambda: session.stop.called)
+        session.stop.assert_called_once()
+        again.assert_called_once()
+
+    def test_an_empty_games_page_says_what_to_do(self):
+        w = self.window
+        self.pump(lambda: len(w.tiles) == 2)
+        self.assertTrue(w.empty.isHidden())
+        w.search.setText("zzzz")
+        self.assertFalse(w.empty.isHidden())
+        self.assertTrue(w.views.isHidden())
+        self.assertEqual(w.empty_text.text(), self.m.tr("qt_empty_filter"))
+        w.search.setText("")
+        self.assertTrue(w.empty.isHidden())
 
     def test_console_page_shows_the_overview(self):
         tile = self.window.tiles[0]
         data = {"drives": [("Hdd1", 5.1e9, 233.7e9), ("Usb0", None, None)], "loaded": {"xbdm.xex", "netisohub.xex"},
                 "slots": ["Hdd:\\xbdm.xex", "", "Hdd:\\Plugins\\NetISOHub.xex", "", ""],
-                "present": {"Hdd:\\xbdm.xex": True}, "hub": ["Hdd:\\JRPC2.xex"],
+                "present": {"Hdd:\\xbdm.xex": True}, "hub": ["Hdd:\\JRPC2.xex"], "restart": True,
                 "dlc": [{"source": "/x", "title_id": "%08X" % tile.title_id, "file": "f", "size": 2e9}],
                 "apps": [{"title": "DashLaunch", "title_id": 0, "folder": "\\App", "executable": "x.xex", "drive": "Hdd1"}],
                 "updates": [(tile.name, tile.title_id, 8, 0)]}
@@ -516,7 +708,7 @@ class QtWindowTests(unittest.TestCase):
         self.window._show_overview(data)                         # a second reading keeps the tool rows alive
         self.assertTrue(self.window.tool_rows[0].isVisibleTo(self.window.pages.widget(1)))
         texts = " ".join(label.text() for label in self.window.pages.widget(1).findChildren(self.m.QLabel))
-        for expected in ("5.1", "NetISOHub", "JRPC2", "DashLaunch", "8"):
+        for expected in ("5.1", "NetISOHub", "JRPC2", "DashLaunch", "8", self.m.tr("qt_restart_pending")):
             self.assertIn(expected, texts)
         self.assertIn("5.1", self.window.deck_space.text())          # the free space under the games too
         self.window._show_overview("timed out")
@@ -610,25 +802,6 @@ class QtWindowTests(unittest.TestCase):
             self.assertEqual(install.call_count, len(tile.games) if picked else 0)
             if picked:
                 self.assertEqual(install.call_args[0][1:3], (tile.games[-1].path, folder))
-
-    def test_apps_window_lists_plugins_and_apps(self):
-        self.window.console_ip.setText("192.168.1.50")
-        plugins = [{"slot": "plugin1", "path": "Usb:\\X360Remap.xex", "name": "X360Remap.xex", "present": True,
-                    "loaded": True},
-                   {"slot": "plugin4", "path": "Hdd:\\Apps\\NetISO360.xex", "name": "NetISO360.xex",
-                    "present": False, "loaded": False}]
-        apps = [{"title": "X360Remap Studio", "title_id": 0, "folder": "\\Apps\\Studio",
-                 "executable": "default.xex", "drive": "Hdd1"}]
-        with mock.patch.object(self.m.netiso_content, "loaded_modules", return_value={"x360remap.xex"}), \
-                mock.patch.object(self.m.netiso_console, "connect"), \
-                mock.patch.object(self.m.netiso_content, "console_apps",
-                                  return_value=("/Usb0/launch.ini", plugins, apps)):
-            self.window._show_apps()
-            self.pump(lambda: self.window.findChild(self.m.AppsWindow) is not None)
-        tree = self.window.findChild(self.m.AppsWindow).findChild(self.m.QTreeWidget)
-        texts = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
-        self.assertIn("X360Remap Studio", texts)
-        self.assertEqual(tree.topLevelItem(2).text(2), self.m.tr("apps_missing"))
 
     def test_view_mode_and_switches_are_saved(self):
         self.pump(lambda: len(self.window.tiles) == 2)   # the scan must let go of the ISOs before cleanup

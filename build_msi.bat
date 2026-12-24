@@ -6,11 +6,11 @@ rem   dotnet tool install --global wix --version 5.0.2
 rem   wix extension add -g WixToolset.Firewall.wixext/5.0.2
 setlocal
 cd /d "%~dp0"
-set VERSION=2.1.3
+set VERSION=2.2.0
 if not exist build_env\Scripts\python.exe python -m venv build_env || exit /b 1
 build_env\Scripts\python.exe -m pip install --disable-pip-version-check pyinstaller PySide6-Essentials==6.12.0 sounddevice || exit /b 1
 build_env\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir --windowed ^
-    --name "NetISO Manager" --icon "%~dp0app\icon.ico" --paths "%~dp0app" --add-data "%~dp0app\icon.ico;." --add-data "%~dp0app\stub.xex;." ^
+    --name "NetISO Manager" --icon "%~dp0app\icon.ico" --paths "%~dp0app" --add-data "%~dp0app\icon.ico;." --add-data "%~dp0app\stub.xex;." --add-data "%~dp0app\guide.json;." ^
     --add-data "%~dp0docs;docs" --add-data "%~dp0app\plugin;plugin" --add-data "%~dp0app\ui;ui" --distpath "%~dp0dist\onedir" ^
     --workpath "%~dp0build_env\work" --specpath "%~dp0build_env" ^
     "%~dp0app\NetISOManagerQt.pyw" || exit /b 1

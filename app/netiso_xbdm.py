@@ -202,3 +202,46 @@ def drive_space(host, drive="HDD:\\", timeout=3):
 def get_file(host, path, timeout=6):
     with Xbdm(host, timeout) as xbdm:
         return xbdm.get_file(path)
+
+
+# Where cOz's NetISO.xex 1.0 keeps the text of its .txt file, and reads the PC's address from each time it connects
+# (Function_91103218 in analysis/NetISO.xex.dump.txt). It tries again every few seconds while it has no PC.
+PLUGIN_ADDRESS_AT = 0x9110D118
+PLUGIN_ADDRESS_SIZE = 0x20
+
+
+def point_plugin_at(host, pc_ip, timeout=4):
+    """Gives the plugin already running on the console the PC's new address, so it needs no restart. True when the plugin
+    holds pc_ip afterwards. Nothing is written unless that place in memory holds an IPv4 address, as it does in the one
+    version of the plugin this app ships."""
+    def held(x):
+        x._send("getmem addr=0x%x length=0x%x" % (PLUGIN_ADDRESS_AT, PLUGIN_ADDRESS_SIZE))
+        x._expect("202")
+        text = ""
+        while True:
+            line = x._line()
+            if line == ".":
+                break
+            text += line.strip()
+        try:
+            raw = bytes.fromhex(text)          # memory that is not there comes back as question marks
+        except ValueError:
+            return None
+        address = raw.rstrip(b"\0").decode("latin-1")
+        try:
+            socket.inet_pton(socket.AF_INET, address)
+        except OSError:
+            return None
+        return address if len(raw) == PLUGIN_ADDRESS_SIZE else None
+
+    try:
+        with Xbdm(host, timeout) as x:
+            current = held(x)
+            if current is None or current == pc_ip:
+                return current == pc_ip
+            x._send("setmem addr=0x%x data=%s" % (
+                PLUGIN_ADDRESS_AT, pc_ip.encode("ascii").ljust(PLUGIN_ADDRESS_SIZE, b"\0").hex()))
+            x._expect("200")
+            return held(x) == pc_ip
+    except (XbdmError, OSError):
+        return False

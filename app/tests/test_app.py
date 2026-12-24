@@ -14,24 +14,28 @@ sys.path.insert(0, APP_DIR)
 
 import netiso_i18n
 import netiso_iso
+import netiso_pt
 from test_core import make_iso, make_xex
 
 
 class TranslationTests(unittest.TestCase):
     def test_every_text_exists_in_each_language_with_the_same_placeholders(self):
         for key, texts in netiso_i18n._TEXTS.items():
+            texts = texts + (netiso_pt.TEXTS[key],)
             self.assertEqual(len(texts), len(netiso_i18n.LANGUAGES), key)
-            fields = [sorted(re.findall(r"\{(\w+)", text)) for text in texts]
+            fields = [sorted(re.findall(r"\{([^}]*)\}", text)) for text in texts]
             self.assertTrue(all(text.strip() for text in texts), key)
             self.assertEqual(fields[0], fields[1], key)
             self.assertEqual(fields[0], fields[2], key)
+            self.assertEqual(fields[0], fields[3], key)
+        self.assertEqual(set(netiso_pt.TEXTS), set(netiso_i18n._TEXTS))
 
     def test_unknown_language_falls_back_to_english(self):
         self.addCleanup(netiso_i18n.set_language, "en")
         netiso_i18n.set_language("xx")
         self.assertEqual(netiso_i18n.tr("refresh"), "Refresh")
         netiso_i18n.set_language("fr")
-        self.assertEqual(netiso_i18n.tr("games_found", count=3), "3 jeu(x) détecté(s)")
+        self.assertEqual(netiso_i18n.tr("games_found", count=3), "Jeux trouvés : 3")
 
 
 class WatchHelperTests(unittest.TestCase):

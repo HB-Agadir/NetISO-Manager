@@ -16,6 +16,7 @@ class FakeXbdm:
 
     def __init__(self):
         self.files = {}
+        self.memory, self.writes = None, 0
         self.server = socket.socket()
         self.server.bind(("127.0.0.1", 0))
         self.server.listen(4)
@@ -79,6 +80,13 @@ class FakeXbdm:
                     continue
                 conn.sendall(("200- totalbyteslo=0x1 totalbyteshi=0x1 totalfreebyteslo=0x%x totalfreebyteshi=0x%x freebyteslo=0x%x freebyteshi=0x%x\r\n"
                               % (free & 0xFFFFFFFF, free >> 32, free & 0xFFFFFFFF, free >> 32)).encode())
+            elif text.startswith("getmem"):
+                shown = self.memory.hex() if self.memory else "??" * 32
+                conn.sendall(("202- memory data follows\r\n%s\r\n.\r\n" % shown).encode())
+            elif text.startswith("setmem"):
+                self.writes += 1
+                self.memory = bytes.fromhex(text.split("data=")[1])
+                conn.sendall(b"200- set 32 bytes\r\n")
             elif text.startswith("delete"):
                 removed = self.files.pop(name, None)
                 self.free = getattr(self, "free", 5_000_000_000) + len(removed or b"")
@@ -110,6 +118,18 @@ class XbdmTests(unittest.TestCase):
         self.assertEqual(netiso_xbdm.drive_space("127.0.0.1"), (10_790_000_000, (1 << 32) + 1))
         self.fake.multiline = True
         self.assertEqual(netiso_xbdm.drive_free("127.0.0.1"), 10_790_000_000)
+
+    def test_the_running_plugin_gets_the_new_address(self):
+        point = netiso_xbdm.point_plugin_at
+        self.fake.memory = b"192.0.2.100".ljust(32, b"\0")
+        self.assertTrue(point("127.0.0.1", "192.0.2.7"))
+        self.assertEqual(self.fake.memory, b"192.0.2.7".ljust(32, b"\0"))
+        self.assertTrue(point("127.0.0.1", "192.0.2.7"))             # already right: not written again
+        self.assertEqual(self.fake.writes, 1)
+        for other in (b"\x7c\x08\x02\xa6" * 8, b"\0" * 32, None):     # code, nothing, or no such memory: left alone
+            self.fake.memory = other
+            self.assertFalse(point("127.0.0.1", "192.0.2.7"))
+        self.assertEqual(self.fake.writes, 1)
 
     def test_unreachable_console_is_an_xbdm_error(self):
         self.fake.close()

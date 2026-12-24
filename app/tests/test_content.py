@@ -288,12 +288,6 @@ class AppsTests(UsageTests):
         self.assertEqual([a["title"] for a in apps], ["X360Remap Studio", "XeXMenu"])
         self.assertEqual(apps[0]["drive"], "Hdd1")
 
-    def test_plugin_lines_keep_filled_slots_only(self):
-        text = "[Paths]\nDefault = Hdd:\\Aurora.xex\n[Plugins]\nplugin1 = Usb:\\X360Remap.xex\nplugin2 = \n" \
-               "plugin3 = Hdd:\\Apps\\NetISO360.xex\n[Settings]\nplugin4 = Hdd:\\not_a_plugin.xex\n"
-        self.assertEqual(k.plugin_lines(text), [("plugin1", "Usb:\\X360Remap.xex"),
-                                                ("plugin3", "Hdd:\\Apps\\NetISO360.xex")])
-
 
 class CoverTests(unittest.TestCase):
     def test_official_covers_first(self):
@@ -336,12 +330,30 @@ class CoverTests(unittest.TestCase):
         self.assertEqual(k.cover_urls(b"null"), [])
 
 
+class RestartTests(unittest.TestCase):
+    def test_the_hub_log_tells_whether_the_console_restarted(self):
+        slots = ["", "Hdd:\\xbdm.xex", "", "", "Hdd:\\Plugins\\NetISOHub.xex"]
+        present = {path: True for path in slots if path}
+        loaded = {"xbdm.xex", "netisohub.xex"}
+        log = "NetISOHub 1.0 from \\Device\\X\r\nOK Hdd:\\A.xex\r\ndone: 1 loaded, 0 failed\r\n"
+        failed = log.replace("done", "FAILED Usb:\\B (1).xex (\\Device\\Mass0\\B (1).xex) 0xC000000F\r\ndone")
+        a, b = "Hdd:\\A.xex", "Usb:\\B (1).xex"
+        pending = lambda entries, text, modules=loaded: k.restart_pending(slots, present, modules, entries, text)
+        self.assertFalse(pending([a], log))
+        self.assertTrue(pending([a, b], log))                # added since the last start
+        self.assertFalse(pending([a, b], failed))            # it did start; the plugin itself failed
+        self.assertTrue(pending([a], log, {"netisohub.xex"}))   # a slot changed since the last start
+        self.assertFalse(pending([a], log, None))            # no xbdm: only the log speaks
+        self.assertFalse(k.restart_pending(["Hdd:\\xbdm.xex"], {"Hdd:\\xbdm.xex": True}, loaded, None, ""))
+
+
 class LaunchTests(unittest.TestCase):
     def test_ftp_folder_to_device_path(self):
         self.assertEqual(k.device_folder("/Hdd1/NetISO/Halo Wars"),
                          "\\Device\\Harddisk0\\Partition1\\NetISO\\Halo Wars")
+        self.assertEqual(k.device_folder("/Usb0/Games/X"), "\\Device\\Mass0\\Games\\X")
         with self.assertRaises(k.TransferError):
-            k.device_folder("/Usb0/Games/X")
+            k.device_folder("/Game/X")
 
 
 if __name__ == "__main__":

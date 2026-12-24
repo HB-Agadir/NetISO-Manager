@@ -10,7 +10,7 @@ Vos jeux restent sur le PC. Ils apparaissent dans Aurora comme des jeux install�
 
 **[Télécharger la dernière version](https://github.com/HB-Agadir/NetISO-Manager/releases/latest)** · Gratuit et open source (GPL-3.0) · [Soutenir le projet sur Ko-fi](https://ko-fi.com/x360remap)
 
-![La page jeux : votre bibliothèque sur une étagère, Jouer et les actions](docs/screenshots/2.1.3/games.png)
+![La page jeux : votre bibliothèque sur une étagère, Jouer et les actions](docs/screenshots/2.2.0/games.png)
 
 ## Ce que vous pouvez faire
 
@@ -19,10 +19,13 @@ Vos jeux restent sur le PC. Ils apparaissent dans Aurora comme des jeux install�
 - Une tuile par jeu dans Aurora, avec sa jaquette. Les jeux à plusieurs disques ont une seule tuile et un choix de disque.
 - **Jouer** dans l'application : le jeu démarre sur la console, lu depuis le PC.
 - Environ deux fois la vitesse de lecture du NetISO d'origine (8,9 Mo/s mesurés contre 4,1).
+- Votre bibliothèque sur une étagère, avec six styles animés, ou en grille ou en liste.
+
+![Les six styles de l'étagère](docs/screenshots/2.2.0/shelf-styles.png)
 
 **Voir et entretenir la console**
 
-![La page console : stockage, plugins, mises à jour et DLC](docs/screenshots/2.1.3/console.png)
+![La page console : stockage, plugins, mises à jour et DLC](docs/screenshots/2.2.0/console.png)
 
 - L'espace libre du disque dur et de chaque clé ou disque USB.
 - Les plugins DashLaunch, chargés ou non, et un éditeur de `launch.ini`, avec une sauvegarde avant chaque enregistrement.
@@ -31,17 +34,28 @@ Vos jeux restent sur le PC. Ils apparaissent dans Aurora comme des jeux install�
 - Installer un jeu sur la console en Games on Demand, sur le disque dur ou un disque USB.
 - Sauvegarder tous les DLC de la console sur le PC, chaque fichier vérifié.
 
-![L'éditeur de plugins, dans la page console](docs/screenshots/2.1.3/plugin-editor.png)
+![L'éditeur de plugins, dans la page console](docs/screenshots/2.2.0/plugin-editor.png)
+
+**Émulateurs et applications**
+
+![L'aide à l'installation des émulateurs et des applications](docs/screenshots/2.2.0/emulators.png)
+
+- Pas un magasin : l'application connaît une liste de projets de la scène, d'où viennent leurs fichiers et où ils vont sur la console. La plupart s'installent en un clic, depuis la page officielle de l'auteur, avec vérification avant la copie.
+- Donnez-lui une archive déjà téléchargée : elle dit ce que c'est et met une application au bon endroit.
+- Envoie vos propres jeux dans le dossier que lit l'émulateur. Aucun jeu, BIOS ni clé n'est fourni.
 
 **Capturer**
 - Captures d'écran de l'image exacte de la console (PNG 1280x720), clips avec le son, petit aperçu en direct et son en direct sur le PC.
 
 **Pensé pour être simple**
-- Installation du plugin sur la console en un clic. « Tester ma configuration » dit quoi corriger.
+- Une première installation guidée en cinq étapes, chacune cochée seulement quand elle marche vraiment. « Tester mon installation » dit quoi corriger.
+
+![La première installation guidée](docs/screenshots/2.2.0/first-installation.png)
+
 - Trouve la console sur le réseau et suit l'adresse du PC quand la box la change.
 - Lance un jeu sur le PC dans l'émulateur Xenia (non fourni) en un clic.
-- Interface en français, en anglais et en arabe.
-- Seuls accès à Internet : la recherche de nouvelle version sur GitHub, et les jaquettes et mises à jour sur XboxUnity. Rien sur vous n'est envoyé.
+- Interface en français, en anglais, en arabe et en portugais du Brésil.
+- Accès à Internet : la recherche de nouvelle version et les émulateurs et applications sur GitHub, le catalogue de la Homebrew App Store de xenosworks, et les jaquettes et mises à jour sur XboxUnity. Rien sur vous n'est envoyé.
 
 ## Télécharger
 
@@ -49,7 +63,7 @@ Prenez `NetISOManager-<version>-x64.msi` sur la [page des versions](https://gith
 
 Windows peut afficher « éditeur inconnu » car l'installateur n'est pas signé : cliquez sur « Informations complémentaires », puis « Exécuter quand même ».
 
-Le guide s'ouvre depuis l'application. Il est aussi dans [docs/Guide_fr.html](docs/Guide_fr.html) et [docs/Guide_en.html](docs/Guide_en.html).
+Le guide s'ouvre depuis l'application. Il est aussi dans [docs/Guide_fr.html](docs/Guide_fr.html), [docs/Guide_en.html](docs/Guide_en.html) et [docs/Guide_pt.html](docs/Guide_pt.html).
 
 ## Prérequis
 
@@ -60,10 +74,12 @@ Le guide s'ouvre depuis l'application. Il est aussi dans [docs/Guide_fr.html](do
 
 ## Démarrage rapide
 
+L'application vous guide dans ces étapes à sa première ouverture.
+
 1. Installez et ouvrez NetISO Manager.
 2. Ajoutez les dossiers qui contiennent vos jeux.
 3. Entrez l'adresse IP de la console (ou cliquez sur Chercher), avec Aurora ouvert sur la console.
-4. Dans la page console, cliquez sur « Installer le plugin sur la console » et redémarrez la console. À faire une seule fois.
+4. Dans la page console, cliquez sur « Installer le plugin sur la console » puis éteignez complètement la console et rallumez-la : quitter Aurora ne recharge pas les plugins. À faire une seule fois.
 5. Cliquez sur « Synchroniser avec Aurora ».
 6. Dans Aurora, ajoutez `Hdd1:\NetISO` aux chemins de scan des jeux avec une profondeur d'au moins 2, puis lancez un scan. À faire une seule fois.
 7. Lancez un jeu depuis Aurora, ou cliquez sur Jouer dans l'application.
@@ -93,7 +109,7 @@ Les détails techniques, y compris les obstacles rencontrés, sont dans [docs/NO
 - Le port TCP 4323 est imposé par le plugin. Si un autre programme l'occupe (un antivirus par exemple), le serveur ne peut pas démarrer.
 - La vitesse est limitée par le port Ethernet 100 Mbit/s de la console.
 - L'aperçu en direct est petit (320x180, 15 images par seconde) : il sert à voir l'écran depuis le PC, pas à jouer.
-- Une mise à jour téléchargée par Aurora doit être activée dans Aurora. On n'a pas encore vérifié que les mises à jour s'appliquent aux jeux lancés depuis le PC.
+- Une mise à jour téléchargée par Aurora doit être activée dans Aurora. La console peut quand même refuser de l'appliquer : sur la console de test, la mise à jour 17 de Call of Duty: Advanced Warfare a été ignorée, depuis le PC comme depuis le disque dur.
 - Le disque d'un jeu à plusieurs disques se choisit au lancement. Changer de disque sans quitter le jeu n'est pas possible.
 - Testé sur une seule console : Trinity, tableau de bord 17559, Aurora 0.7b.2.
 
@@ -126,6 +142,7 @@ NetISO Manager rend plus simple le travail d'autres personnes. Il n'existerait p
 - **Team Phoenix**, pour Aurora, son système de scripts et son serveur web, utilisés ici pour nettoyer la liste des jeux, lire les mises à jour et lancer les jeux.
 - **iliazeus**, pour [iso2god-rs](https://github.com/iliazeus/iso2god-rs) (licence MIT) : l'installation en Games on Demand le suit octet pour octet. Sa licence est fournie dans `app/plugin/`.
 - **XboxUnity**, pour les jaquettes et la liste des mises à jour.
+- **xenosworks**, pour le catalogue signé de la [Homebrew App Store](https://github.com/xenosworks/homebrew-app-store) (licence MIT), lu par la page des émulateurs et applications, et les auteurs de tous les projets qui y figurent.
 - L'équipe **Xenia**, pour l'émulateur que l'application peut lancer, et pour sa documentation des formats graphiques de la console, utilisée par les captures et les clips.
 - **Warranty Voider (zeroKilo)** et **SaveEditors**, pour XEXLoaderWV, et l'équipe **Ghidra** : les outils qui ont permis de comprendre comment parler au plugin.
 - Les auteurs de **xkelib**, utilisée pour compiler le lanceur et les modules console.

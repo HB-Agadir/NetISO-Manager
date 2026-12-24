@@ -29,6 +29,14 @@ def _sd():
     return sounddevice
 
 
+def preload():
+    """Loads the sound library (0.4 s) ahead of its first use, from a thread."""
+    try:
+        _sd()
+    except PlayerError:
+        pass
+
+
 _open_sinks = 0   # PortAudio streams open now: refreshing would close them
 
 

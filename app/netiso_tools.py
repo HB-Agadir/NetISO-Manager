@@ -1,4 +1,4 @@
-﻿"""Helpers of version 1.3: keeping the PC awake, update notice, finding the
+"""Helpers of version 1.3: keeping the PC awake, update notice, finding the
 console, Xenia, setup test and diagnostic report.
 
 Nothing here touches the window: the app calls these from worker threads and
@@ -24,7 +24,7 @@ import netiso_network
 import netiso_nova
 from netiso_i18n import tr
 
-APP_VERSION = "2.1.3"
+APP_VERSION = "2.2.0"
 RELEASES_API = "https://api.github.com/repos/HB-Agadir/NetISO-Manager/releases/latest"
 RELEASES_PAGE = "https://github.com/HB-Agadir/NetISO-Manager/releases/latest"
 NEW_ISSUE = "https://github.com/HB-Agadir/NetISO-Manager/issues/new"
@@ -135,6 +135,17 @@ def _open(host, port, timeout):
         return False
 
 
+def ftp_answers(host, timeout=2.0):
+    """True when an FTP server really speaks at host. An open port is not enough: some antivirus programs on the PC accept
+    connections for a console that is off."""
+    try:
+        with socket.create_connection((host, FTP_PORT), timeout) as connection:
+            connection.settimeout(timeout)
+            return connection.recv(64).startswith(b"220")
+    except OSError:
+        return False
+
+
 def find_consoles(pc_ip, timeout=0.6, workers=64):
     """Addresses on the PC's network (/24) that answer like a console running Aurora.
 
@@ -148,7 +159,8 @@ def find_consoles(pc_ip, timeout=0.6, workers=64):
     hosts = [str(h) for h in network.hosts() if str(h) != pc_ip]
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         ftp = dict(zip(hosts, pool.map(lambda h: _open(h, FTP_PORT, timeout), hosts)))
-        with_ftp = [h for h in hosts if ftp[h]]
+        open_ftp = [h for h in hosts if ftp[h]]
+        with_ftp = [h for h, speaks in zip(open_ftp, pool.map(ftp_answers, open_ftp)) if speaks]
         web = dict(zip(with_ftp, pool.map(lambda h: _open(h, NOVA_PORT, timeout), with_ftp)))
     order = lambda h: (not web[h], tuple(int(p) for p in h.split(".")))
     return sorted(with_ftp, key=order)
@@ -208,7 +220,7 @@ def run_checks(settings, pc_ip, server_running):
     if not host:
         add(FAIL, "check_no_console_ip")
         return results
-    if not _open(host, FTP_PORT, 3):
+    if not ftp_answers(host, 3):
         add(FAIL, "check_console_unreachable", host=host)
         return results
     try:

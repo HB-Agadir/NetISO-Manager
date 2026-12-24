@@ -31,148 +31,106 @@
 <body>
 <main>
 <h1>NetISO Manager</h1>
-<p class="lead">Play the Xbox 360 ISOs stored on your PC straight from the Aurora game list.</p>
+<p class="lead">Your Xbox 360 games stay on the PC. The console reads them over the network.</p>
 <nav>
   <a href="#need">What you need</a>
-  <a href="#setup">Setup in 5 steps</a>
+  <a href="#install">First installation</a>
   <a href="#play">Playing</a>
-  <a href="#discs">Multi-disc games</a>
+  <a href="#discs">Several discs</a>
+  <a href="#console">The Console page</a>
+  <a href="#emulators">Emulators and apps</a>
+  <a href="#capture">Screenshots</a>
   <a href="#trouble">Troubleshooting</a>
 </nav>
 
 <h2 id="how">How it works</h2>
-<p>Your ISO files stay on the PC. NetISO Manager creates a small "tile" for each game and sends it to the console. Aurora shows that tile like any other game, with its cover. When you launch the game, the console reads it from the PC over the network.</p>
-<p>So the PC must stay on, with NetISO Manager open, while you play these games. Games already installed on the console keep working whether the PC is on or not.</p>
+<p>For each game, the Manager sends a small "tile" to the console, which Aurora shows like any game. When you start it, the console reads the game from the PC. So the PC must stay on, with the Manager open, while you play those games. Games installed on the console always work without it.</p>
 
 <h2 id="need">What you need</h2>
 <ul>
-  <li>An <b>RGH or JTAG</b> Xbox 360 with <b>Aurora</b> and <b>DashLaunch</b> installed.</li>
-  <li>The <code>NetISO.xex</code> plugin by cOz. It ships with this software and installs in one click at step 3: there is nothing to download.</li>
-  <li>A 64-bit Windows PC.</li>
-  <li>The console and the PC on the same network, preferably with an <b>Ethernet cable</b>.</li>
-  <li>Your games as <code>.iso</code> files, or as game folders (a folder that holds <code>default.xex</code>).</li>
+  <li>An <b>RGH or JTAG</b> Xbox 360 with <b>Aurora</b> and <b>DashLaunch</b>.</li>
+  <li>A 64-bit Windows PC on the same network, preferably by <b>Ethernet cable</b>.</li>
+  <li>Your games: <code>.iso</code>, game folders (with <code>default.xex</code>), GOD or XBLA packages.</li>
 </ul>
+<p>cOz's NetISO plugin is included: there is nothing to download.</p>
 
-<h2 id="setup">Setup in 5 steps</h2>
-
-<div class="step"><b class="n">Step 1.</b> <b>Open NetISO Manager</b> on the PC.
-<p>The first time the server starts, Windows may show a firewall alert. Tick "Private networks" and click "Allow access". Without it the console cannot reach the PC.</p></div>
-
-<div class="step"><b class="n">Step 2.</b> <b>Point it at your game folders.</b>
-<p>In area 1, click "Add folder..." and choose the folder that holds your games, whether they are ISOs or game folders. Repeat for every folder, even on different drives. Your games appear in area 2.</p></div>
-
-<div class="step"><b class="n">Step 3.</b> <b>Link the console.</b>
-<ol>
-  <li>Turn the console on and leave it in Aurora.</li>
-  <li>In area 3 of NetISO Manager, click <b>"Find"</b> next to "Console IP address": the software looks for the console on your network and fills in its address. If it finds nothing, read the address in the network settings of the console or of Aurora (example: <code>192.168.1.50</code>) and type it.</li>
-  <li>Click <b>"Install the plugin on the console"</b> and confirm. The software sends the plugin, gives it your PC's address and adds it to the console's startup.</li>
-  <li><b>Restart the console.</b></li>
-</ol>
-<p>You only do this once.</p></div>
-
-<div class="step"><b class="n">Step 4.</b> <b>Send your games.</b>
-<p>Check that area 4 says "Running". If not, click "Start server". Then click <b>"Sync with Aurora"</b> and wait for "Done" in the log.</p></div>
-
-<div class="step"><b class="n">Step 5.</b> <b>Show the folder to Aurora.</b>
-<ol>
-  <li>In Aurora, open the settings, Content section, then the scan path manager.</li>
-  <li>Add the path <code>Hdd1:\NetISO</code> with a scan depth of <b>2</b>.</li>
-  <li>Run a scan.</li>
-</ol>
-<p>You only do this once. Your games appear in the list with their covers.</p></div>
+<h2 id="install">First installation</h2>
+<p>At its first start, the Manager opens a page that guides you through five steps. Each one is ticked when it really works. To find it again later: <b>Settings &gt; Help &gt; First installation</b>.</p>
+<div class="step"><b class="n">1. Your games.</b> Pick the PC folder that holds them. Nothing is copied.</div>
+<div class="step"><b class="n">2. Your console.</b> Turn it on and leave it in Aurora, then click <b>Search for the console</b>. If nothing is found, type the address Aurora shows.</div>
+<div class="step"><b class="n">3. The plugin.</b> Pick the hard drive or the USB stick. The Manager copies the plugin, writes the PC's address and adds it to <code>launch.ini</code>, after keeping a copy of that file.</div>
+<div class="step"><b class="n">4. Restart the console.</b> Switch it fully off, then on again: plugins load only then. If Windows shows a firewall alert, allow private networks.</div>
+<div class="step"><b class="n">5. Your first game.</b> Click <b>Sync with Aurora</b>. In Aurora, once only, add <code>Hdd1:\NetISO</code> to the scan paths, with a depth of <b>2</b>, then run a scan.</div>
 
 <h2 id="play">Playing</h2>
-<ol>
-  <li>On the PC, NetISO Manager is open and its server is "Running".</li>
-  <li>On the console, pick a game in Aurora and press <kbd>A</kbd>.</li>
-  <li>The screen stays black for a second or two, then the game starts.</li>
-</ol>
-<p>To quit: Guide button, then back to Aurora, like any other game.</p>
-
-<h3>Adding a game later</h3>
-<p>Copy the new ISO or game folder into one of your folders. NetISO Manager notices it and offers to transfer it. Answer "Yes", then run a scan in Aurora.</p>
-
-<h3>Games already installed on the console</h3>
-<p>When a game is both on the console and as an ISO on the PC, only the console copy shows up: no duplicate. If you delete the game from the console to free space, click "Sync with Aurora": it comes back, played from the PC this time.</p>
-
-<h3>Seeing the console's screen from the PC</h3>
-<p>During setup you do not need to switch HDMI inputs or look at the TV. Click <b>"Show the console's screen"</b> in area 3: a window shows what the console displays, with a new image about every three seconds. It is a help to follow the steps, not a video: you still need the controller to move around Aurora.</p>
-<p>This uses Aurora's web server. If it asks for a user and password, they are the ones in Aurora's settings, under HTTP server (<code>xboxhttp</code> / <code>xboxhttp</code> by default).</p>
-
-<h3>Only the games you can play: the "Available games" view</h3>
-<p>Each "Sync with Aurora" also puts three small scripts in Aurora. Run one of them once, and Aurora opens on a view of the games you can actually play:</p>
-<ol>
-  <li>In Aurora, open the utility scripts and run <b>"NetISO Setup"</b>.</li>
-  <li>Answer "Yes": Aurora restarts.</li>
-</ol>
-<p>From then on, Aurora opens on the <b>"Available games"</b> view:</p>
 <ul>
-  <li>the games played from the PC are hidden while NetISO Manager's server is not running, and come back when it runs;</li>
-  <li>installation discs and voice packs, which are not games, are hidden. Every game disc stays visible: some games, such as Battlefield 4, start their campaign from disc 2.</li>
+  <li><b>From Aurora:</b> pick the game and press <kbd>A</kbd>.</li>
+  <li><b>From the PC:</b> on the Games page, pick a game, then <b>Play</b>. The console starts it by itself.</li>
 </ul>
-<p>Aurora only applies its filters when it builds its list. So when the server starts or stops, NetISO Manager restarts Aurora for you, but only if Aurora is on screen: never during a game.</p>
-<p>To see everything again, pick the "Show All" view in Aurora's Quick View menu. You can also choose the <b>"NetISO"</b> subtitle in Aurora: under each game it says whether it plays from the console or the PC, or that the PC is off.</p>
-<p>If the PC shuts down suddenly (power cut, crash), the PC games stay visible until NetISO Manager starts again. The console then shows "PC not reachable" when you launch one.</p>
+<h3>Adding a game later</h3>
+<p>Copy it into one of your folders, then click <b>Tile</b> under the game, or sync again. If a game is also installed on the console, Aurora keeps that version.</p>
+<h3>Installing a game on the console</h3>
+<p><b>Install</b> copies it in the Games on Demand format to the hard drive or a USB drive. It then plays without the PC.</p>
+<h3>Showing only the games you can play</h3>
+<p>In Aurora, open the utility scripts and run <b>NetISO Setup</b> once. Aurora then opens on the "Available games" view, which hides the PC's games while the server is stopped. The "Show All" view shows everything.</p>
+<h3>So you can forget about it</h3>
+<p>In Settings, turn on starting the server when the app opens, and starting with Windows. The PC does not go to sleep while a game is being read.</p>
 
-<h3>Playing on the PC with Xenia</h3>
-<p>Your games can also run on the PC in the Xenia emulator, which you install yourself. Select a game in area 2 and click <b>"Play on this PC (Xenia)"</b>. The first time, show the software where <code>xenia_canary.exe</code> is. Not every game runs in Xenia, and it needs a capable PC: a game that fails there may still work fine on the console.</p>
-
-<h3>Fast loading</h3>
-<p>"Fast loading" is ticked by default: games load about twice as fast. If a game misbehaves, untick it, click "Sync with Aurora", then restart the console.</p>
-
-<h3>Set and forget</h3>
-<p>Tick "Start the server when the app opens" and "Start with Windows". The software then starts with your PC, minimized.</p>
-<p>While the console is reading a game, the PC does not go to sleep: a PC that sleeps in the middle of a game makes the game crash. Ten minutes after the last read, Windows may sleep again as usual.</p>
-<p>If your router gives the PC a new address (often after it restarts), NetISO Manager notices it within a few minutes and writes the new one on the console. It then asks you to restart the console.</p>
-
-<h2 id="discs">Multi-disc games</h2>
-<p>A game that spans several discs takes a single slot in Aurora. You pick the disc with the controller as you launch the game:</p>
+<h2 id="discs">Games on several discs</h2>
+<p>Such a game takes one place in Aurora. You pick the disc with the controller:</p>
 <table>
   <tr><th>Action</th><th>Result</th></tr>
-  <tr><td><kbd>A</kbd> alone</td><td>Launches the disc used last time</td></tr>
-  <tr><td><kbd>A</kbd>, then hold the <b>right trigger</b></td><td>Moves to the next disc</td></tr>
-  <tr><td><kbd>A</kbd>, then hold the <b>left trigger</b></td><td>Goes back to the previous disc</td></tr>
+  <tr><td><kbd>A</kbd> alone</td><td>The disc used last time</td></tr>
+  <tr><td><kbd>A</kbd>, then hold the <b>right trigger</b></td><td>The next disc</td></tr>
+  <tr><td><kbd>A</kbd>, then hold the <b>left trigger</b></td><td>The previous disc</td></tr>
 </table>
-<p>You have about two seconds after pressing <kbd>A</kbd> to pull the trigger. The easiest way is to hold it as soon as the screen goes black.</p>
-<p>When a game asks for disc 2: go back to Aurora, then launch the same game again while holding the right trigger. Your save continues on the new disc.</p>
-<p>You can also pick the disc on the PC: select the game in area 2 and click "Switch disc".</p>
-<p>A tile starts on the game disc, not on an installation or voice disc: for Watch_Dogs, disc 2 (the game) rather than disc 1 (the installation). The list shows each disc's role, for example "1 of 2 (install)". To install from that disc, launch the tile holding the left trigger.</p>
-<h3>Prefer to see every disc in Aurora?</h3>
-<p>Untick "One tile per multi-disc game" under the game list, then click "Sync with Aurora" and run a scan. Each disc then has its own slot in Aurora and launches directly, without the triggers.</p>
+<p>When a game asks for disc 2, go back to Aurora and start it again while holding the right trigger. On the PC, the <b>Switch disc</b> button does the same. To get one tile per disc, turn off "One tile per multi-disc game" in Settings.</p>
+
+<h2 id="console">The Console page</h2>
+<ul>
+  <li><b>Storage:</b> the free space of the hard drive and USB drives.</li>
+  <li><b>Plugins:</b> the five <code>launch.ini</code> slots, with conflicts pointed out. NetISOHub loads more of them from a single slot. After a change, switch the console off and on.</li>
+  <li><b>Updates and DLC:</b> what is downloaded but not active. You turn an update on in Aurora, in the game's Title Updates.</li>
+  <li><b>Back up my DLC:</b> copies them to the PC and checks every file.</li>
+</ul>
+
+<h2 id="emulators">Emulators and apps</h2>
+<p>The Manager is not a store: it helps you put each thing in the right place. On the Console page, <b>Emulators and apps</b>:</p>
+<ul>
+  <li><b>The projects it knows:</b> for each one, the current version, its folder on the console, what you must supply and the author's page. Those with a simple installation have an <b>Install</b> button.</li>
+  <li><b>Install a downloaded file:</b> give it a <code>.zip</code>, <code>.7z</code>, <code>.rar</code>, <code>.xex</code> or a folder. It looks inside, says whether it is an app or a plugin, and offers the right folder.</li>
+  <li><b>What is new:</b> projects recently updated on GitHub. Nobody checked them: read their page before downloading.</li>
+</ul>
+<p>To see these apps in Aurora, add <code>Hdd1:\apps</code> to the scan paths once, with a depth of 2. No game, BIOS or key is supplied.</p>
+
+<h2 id="capture">Screenshots, clips and live view</h2>
+<ul>
+  <li><b>Screenshot:</b> the console's exact picture, as a PNG.</li>
+  <li><b>Clips:</b> the console records, then the Manager fetches the video when you are back in Aurora.</li>
+  <li><b>Live view:</b> a small picture and the sound, to follow the screen from the PC, not to play.</li>
+</ul>
+<p>These need the <code>xbdm.xex</code> plugin on the console.</p>
 
 <h2 id="trouble">Troubleshooting</h2>
-<p>Start with <b>"Test my setup"</b> in area 3. It checks the server, the Windows network, the console, the plugin and the address the plugin uses, and says what to do for each problem. If you ask for help on a forum, click <b>"Copy a diagnostic report"</b> in that window and paste the text in your message: it holds no password, no full address and no user name.</p>
+<p>Start with <b>Test my setup</b>, on the Console page: it says what is missing and what to do. To ask for help, <b>Copy a diagnostic report</b> gives a text with no password, no full address and no user name.</p>
 <table>
   <tr><th>What you see</th><th>What to do</th></tr>
-  <tr><td>The console shows "PC not reachable"</td><td>Run "Test my setup". The usual causes: the server is stopped, Windows treats your network as Public (Windows Settings &gt; Network &amp; internet &gt; Ethernet or Wi-Fi &gt; Network profile type &gt; Private), or the PC's address changed and the console has not been restarted yet.</td></tr>
-  <tr><td>The game does not start and you are back in Aurora</td><td>Check that the PC is on, NetISO Manager is open and area 4 says "Running". The log should show "Console connected".</td></tr>
-  <tr><td>The log never shows "Console connected"</td><td>Redo step 3 and restart the console. Also check the Windows firewall (step 1). If the PC's IP address has changed, redo step 3.</td></tr>
-  <tr><td>"Port 4323 is already used"</td><td>Another program holds that port: another NetISO server left open, or sometimes an antivirus. Close the other server. If nothing helps, restart the PC.</td></tr>
-  <tr><td>"Sync failed"</td><td>Aurora must be open on the console during the sync. Check the console's IP address. The FTP user and password are Aurora's (<code>xboxftp</code> / <code>xboxftp</code> by default).</td></tr>
-  <tr><td>The games do not show up in Aurora</td><td>Redo step 5 and run a scan again.</td></tr>
-  <tr><td>A game shows up without a cover</td><td>Aurora downloads covers itself when the console has Internet access. Some install or add-on discs have no cover.</td></tr>
-  <tr><td>An ISO is marked "Skipped" in the log</td><td>The file is not a valid Xbox 360 ISO, or it is still being copied. "Incomplete ISO" means the file is shorter than the disc: the download or the copy was interrupted. Get the file again.</td></tr>
-  <tr><td>A game installed on the console stays on its loading screen (Battlefield 4...)</td><td>Some games need data installed from their disc first. In a game folder, that data is a file under <code>Content\0000000000000000\&lt;Title ID&gt;\</code>: copy that <code>Content</code> folder to the root of the console's hard disk, so the file ends up in <code>Hdd1:\Content\0000000000000000\&lt;Title ID&gt;\</code>. Battlefield 4 also starts its campaign from disc 2: launched from disc 1, the campaign stays on a black screen.</td></tr>
-  <tr><td>Slow loading or stutter</td><td>Use an Ethernet cable instead of Wi-Fi, and keep "Fast loading" ticked.</td></tr>
-  <tr><td>The "Console screen" window stays empty</td><td>Aurora must be open, with its HTTP server enabled in its settings. Also check the web user and password in area 3.</td></tr>
+  <tr><td>The console says the PC is not reachable</td><td>The server is stopped, Windows treats your network as Public (it must be Private), or the PC's address changed: the Manager corrects it on the console, which must then be restarted. A fixed address reserved in your router avoids that last case.</td></tr>
+  <tr><td>Step 4 is never ticked</td><td>Switch the console fully off; restarting Aurora is not enough. Check the Windows firewall too.</td></tr>
+  <tr><td>Port 4323 is already used</td><td>Another NetISO server is open, or an antivirus holds the port. Close the other server or restart the PC.</td></tr>
+  <tr><td>The sync fails</td><td>Aurora must be on screen. The FTP user and password are Aurora's (<code>xboxftp</code> / <code>xboxftp</code> by default).</td></tr>
+  <tr><td>The games do not show up in Aurora</td><td>Check the scan path of step 5, then run a scan again.</td></tr>
+  <tr><td>A game is "Skipped"</td><td>The file is not a valid Xbox 360 game, or its copy is incomplete.</td></tr>
+  <tr><td>An installed game stays on its loading screen</td><td>It lacks some data: Console page, <b>Data to install</b>.</td></tr>
+  <tr><td>Slow loading or stutters</td><td>Connect the console by cable, keep fast loading on, and stop the live view.</td></tr>
 </table>
 
-<div class="note"><b>Antivirus.</b> NetISO Manager talks to your console, on your own network. Its only Internet access is, at start-up, asking GitHub whether a newer version exists; it sends nothing about you. If your antivirus asks, allow it on the private network.</div>
+<div class="note"><b>Internet.</b> The Manager reads covers and title updates from XboxUnity, and its new versions and the list of apps from GitHub. It sends nothing about you.</div>
 
 <h2 id="support">Support the project</h2>
-<p>NetISO Manager is free and will stay free. If you find it useful, you can support its development: <a href="https://ko-fi.com/x360remap">ko-fi.com/x360remap</a></p>
-<p class="lead">Use this software with copies of games you own.</p>
+<p>NetISO Manager is free and will stay free: <a href="https://ko-fi.com/x360remap">ko-fi.com/x360remap</a>. Use it with copies of games you own.</p>
 <h2 id="thanks">Thanks</h2>
-<p>NetISO Manager only makes other people's work easier to use:</p>
-<ul>
-  <li><b>cOz</b>, author of the NetISO plugin and of DashLaunch, on which everything rests;</li>
-  <li><b>ConfusionRS</b>, for the NetISO package adapted to Aurora 0.7b;</li>
-  <li><b>tuxuser</b>, for the open netiso-srv server;</li>
-  <li><b>muradbu</b>, for the idea of one launcher per game recognised by Aurora;</li>
-  <li><b>Team Phoenix</b>, for Aurora;</li>
-  <li>the <b>ConsoleMods</b> community, for its documentation.</li>
-</ul>
-<p class="lead">NetISO Manager is not affiliated with any of them. The NetISO.xex plugin remains cOz's work: it is included as is, unmodified, with its original readme, only to make installation simpler.</p>
+<p><b>cOz</b> (the NetISO plugin and DashLaunch, on which everything rests), <b>ConfusionRS</b>, <b>tuxuser</b> (netiso-srv), <b>muradbu</b>, <b>Team Phoenix</b> (Aurora), <b>iliazeus</b> (iso2god-rs), <b>XboxUnity</b>, the <b>Xenia</b> team, <b>xenosworks</b> (Homebrew App Store) and the <b>ConsoleMods</b> community. NetISO Manager is not affiliated with any of them. The NetISO.xex plugin remains cOz's work and is included unmodified.</p>
 </main>
 </body>
 </html>

@@ -51,6 +51,7 @@ class NetIsoServer:
         self._lock = threading.Lock()
         self._listener = None
         self._clients = set()
+        self.console_ready = threading.Event()  # the plugin shows no game before its first ping, 1 s after it connects
         self._playing = None  # (tile name, disc number) being served
         self._bytes = 0
 
@@ -136,6 +137,7 @@ class NetIsoServer:
                     raise ConnectionError("bad request")
                 if cmd == CMD_PING:
                     conn.sendall(b"ISVRokOK")
+                    self.console_ready.set()
                 elif cmd == CMD_GET_SIZE:
                     sectors = 0
                     if mounted is not None:
@@ -183,6 +185,7 @@ class NetIsoServer:
                     if mounted is not None:
                         self._on_event("mount", tr("game_mounted", name=found[0],
                                                    disc=found[1].disc))
+                        self._on_event("played", found[0])
                     elif name == DISABLE_NAME:
                         self._on_event("mount", tr("no_game_mounted"))
                     elif found is None:
@@ -199,6 +202,8 @@ class NetIsoServer:
             with self._lock:
                 self._clients.discard(conn)
                 self._playing = None
+                if not self._clients:
+                    self.console_ready.clear()
             try:
                 conn.close()
             except OSError:

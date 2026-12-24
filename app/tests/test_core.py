@@ -1,9 +1,12 @@
 import os
+import shutil
 import socket
 import struct
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -223,6 +226,44 @@ class TileTests(TempDirCase):
             netiso_iso.stamp_stub(bytes(broken), tile)
 
 
+class LibraryTests(TempDirCase):
+    def library(self):
+        folder = os.path.join(self.dir.name, "games")
+        os.makedirs(folder)
+        for name, title in (("Halo Wars.iso", 0x4D5307F4), ("Blur.iso", 0x41560845)):
+            make_iso(os.path.join(folder, name), 0, make_xex(title, 0x1234, 1, 1))
+        return folder
+
+    def test_the_library_comes_back_without_reading_the_game_disks(self):
+        folder, path = self.library(), os.path.join(self.dir.name, "library.json")
+        tiles, _errors = netiso_iso.scan([folder], True)
+        netiso_iso.remember(path, ["2.2.0", [folder]], tiles)
+        shutil.rmtree(folder)
+        back = netiso_iso.recall(path, ["2.2.0", [folder]])
+        self.assertEqual(netiso_iso.library_data(back), netiso_iso.library_data(tiles))
+        self.assertEqual([(t.name, t.title_id, t.active) for t in back], [(t.name, t.title_id, t.active) for t in tiles])
+        self.assertEqual(back[0].games[0].console_key, tiles[0].games[0].console_key)
+        self.assertEqual(netiso_iso.recall(path, ["2.2.0", ["other"]]), [])       # other folders: read again
+        with open(path, "w") as f:
+            f.write('["2.2.0", ')
+        self.assertEqual(netiso_iso.recall(path, ["2.2.0", [folder]]), [])
+
+    def test_games_show_before_the_long_check_and_a_cut_one_leaves_after_it(self):
+        folder, seen = self.library(), []
+        netiso_iso._checked.clear()
+        broken = os.path.join(folder, "Blur.iso")
+        real = netiso_iso.check_iso
+
+        def check(path):
+            self.assertEqual(len(seen), 1)                    # the list was given before any check
+            if path == broken:
+                raise netiso_iso.IsoError("cut")
+            return real(path)
+        with mock.patch.object(netiso_iso, "check_iso", check):
+            tiles, errors = netiso_iso.scan([folder], True, early=lambda first: seen.append([t.name for t in first]))
+        self.assertEqual((seen, [t.name for t in tiles], errors), ([["Blur", "Halo Wars"]], ["Halo Wars"], [(broken, "cut")]))
+
+
 class ServerTests(TempDirCase):
     def setUp(self):
         super().setUp()
@@ -253,6 +294,17 @@ class ServerTests(TempDirCase):
     def mount(self, name):
         payload = ("\\%s\\Mount\\" % name).encode()
         return struct.unpack(">I", self.request(5, 4, length=len(payload), payload=payload))[0]
+
+    def test_the_console_is_ready_after_its_first_ping_and_until_it_leaves(self):
+        self.assertFalse(self.server.console_ready.is_set())        # connected is not enough
+        self.request(netiso_server.CMD_PING, 8)
+        self.assertTrue(self.server.console_ready.wait(2))
+        self.conn.close()
+        for _ in range(100):
+            if not self.server.console_ready.is_set():
+                break
+            time.sleep(0.02)
+        self.assertFalse(self.server.console_ready.is_set())
 
     def test_ping(self):
         self.assertEqual(self.request(0, 8), b"ISVRokOK")

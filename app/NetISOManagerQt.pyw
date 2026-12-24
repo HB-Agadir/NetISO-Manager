@@ -18,14 +18,13 @@ import time
 import webbrowser
 
 import shiboken6
-from PySide6.QtCore import QFile, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QFile, QLocale, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QSlider, QStackedWidget, QTableWidget,
-                               QTableWidgetItem, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                               QWidget)
+                               QPushButton, QSizePolicy, QSlider, QStackedWidget, QTableWidget, QTableWidgetItem, QTextBrowser,
+                               QVBoxLayout, QWidget)
 
 import netiso_audio
 import netiso_capture
@@ -33,6 +32,7 @@ import netiso_clip
 import netiso_console
 import netiso_content
 import netiso_godwrite
+import netiso_homebrew
 import netiso_i18n
 import netiso_iso
 import netiso_network
@@ -45,10 +45,13 @@ import netiso_view
 import netiso_winstart
 import netiso_xbdm
 from netiso_i18n import tr
-from netiso_qtui import (BLUE, COVER, COVER_BIG, G, GREEN, ORANGE, RED, STYLE, Background, CoverCarousel, CoverGrid, StatusRing, Toggle, TransferFlow, scrolled,
-                         item_line, meter, seg,
-                         art, card, collapsible, front_cover, glyph, icon, placeholder_cover, row,
-                         saved_cover)
+from netiso_qtui import (BLUE, COVER, COVER_BIG, G, GAP, GREEN, MARGIN, ORANGE, PAD, RED, SHELF_STYLES, STYLE, CoverCarousel,
+                         CoverGrid, Elided, Picture, StatusRing, Toggle, card, collapsible, front_cover, glyph, icon, item_line, meter,
+                         placeholder_cover, row, saved_cover, scaled_cover, scaled_covers, scrolled, seg, start, tool, with_icon)
+from netiso_intro import Intro
+from netiso_scene import SCENES, Background, Panel, SceneButton, windows_animations
+from netiso_start import StartPage
+from netiso_support import BubbleRise, HeartButton, SupportScene
 
 APP_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 SCRIPT_PATH = os.path.abspath(__file__)
@@ -58,6 +61,9 @@ TRACE_PATH = os.path.join(os.path.dirname(SETTINGS_PATH), "server_trace.log")
 netiso_iso.CHECKED_PATH = os.path.join(os.path.dirname(SETTINGS_PATH), "checked_isos.json")
 netiso_iso.load_checked()
 DONATION_URL = "https://ko-fi.com/x360remap"
+REPOSITORY = "https://github.com/HB-Agadir/NetISO-Manager"
+FEEDBACK_AFTER_MS = 3 * 60 * 1000    # "does it work?" is asked once, this long after the first game starts
+SUPPORT_AFTER_MS = 4 * 60 * 1000     # the heart in the bottom bar sends its bubbles once, after this long
 DOCS_DIRS = (os.path.join(APP_DIR, "docs"), os.path.join(APP_DIR, "..", "docs"))
 WATCH_INTERVAL_MS = 15000
 STATUS_INTERVAL_MS = 1000
@@ -75,19 +81,26 @@ DEFAULTS = {
     "remote_root": "/Hdd1/NetISO", "http_user": "xboxhttp", "http_password": "xboxhttp",
     "console_game_folders": ["/Hdd1/Games"], "autostart_server": True, "welcome_shown": False,
     "active_discs": {}, "xenia_path": "", "update_dismissed": "", "refresh_aurora": True,
-    "games_view": "list", "cover_width": 120, "waves": True, "log_window": False,
+    "games_view": "list", "shelf_style": "arc", "cover_width": 120, "background": "waves", "intro": True, "feedback_asked": False, "guide_seen": {}, "log_window": False,
     "clip_quality": "normal", "clip_audio": False, "clip_seconds": 60, "clip_drive": "hdd","view_preset": "small15", "audio_volume": 80, "audio_layout": "", "audio_device": "", "audio_latency": "low", "audio_autostart": False, "capture_format": "console", "packages_prompt": True, "launches": 0,
 }
 STATE_COLOURS = {"netiso": GREEN, "console": BLUE}
 LINKS_CHECK_MS = 15000   # how often the ring asks the console which links answer
+CONSOLE_READY_S = 15     # 11 s measured for the plugin to come back to a server that just started
 TIP_LAUNCHES = 5   # explanation bubbles on hover for the first launches only, then they would be in the way
 
 
 def load_settings():
     settings = json.loads(json.dumps(DEFAULTS))
+    if not os.path.exists(SETTINGS_PATH):         # first start: the language of Windows when there is one
+        code = QLocale.system().name()[:2]
+        settings["language"] = code if code in netiso_i18n.LANGUAGES else "en"
     try:
         with open(SETTINGS_PATH, encoding="utf-8") as f:
-            settings.update(json.load(f))
+            saved = json.load(f)
+        if saved.pop("waves", True) is False:     # the switch of 2.1.2, before there were several backgrounds
+            saved.setdefault("background", "still")
+        settings.update(saved)
     except (OSError, ValueError):
         pass
     for key in ("ftp_user", "ftp_password", "http_user", "http_password"):
@@ -98,8 +111,22 @@ def load_settings():
 
 def save_settings(settings):
     os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
-    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+    with open(SETTINGS_PATH + ".new", "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=2)
+    os.replace(SETTINGS_PATH + ".new", SETTINGS_PATH)    # in one go: a crash while writing keeps the old settings
+
+
+def gb(size):
+    """A size in bytes as text, with the comma French uses."""
+    text = tr("qt_tb", size=size / 1e12) if size >= 1e12 else tr("qt_gb", size=size / 1e9)
+    return text.replace(".", ",", 1) if netiso_i18n.language() == "fr" else text
+
+
+def keyboard_focus(root):
+    """Buttons take the focus from the Tab key only, so the focus frame shows where the keyboard is and never sticks
+    to what the mouse clicked. A line holding a control leaves the focus to the control."""
+    for button in root.findChildren(QAbstractButton):
+        button.setFocusPolicy(Qt.NoFocus if button.property("holds_control") else Qt.TabFocus)
 
 
 def local_ip(toward):
@@ -171,6 +198,7 @@ class CoverPicker(QDialog):
         self.covers.itemDoubleClicked.connect(lambda _item: self.accept())
         column.addWidget(self.covers, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Cancel).setText(tr("cancel"))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         column.addWidget(buttons)
@@ -390,79 +418,6 @@ class ChecksWindow(QDialog):
         super().done(result)
 
 
-class StorageWindow(QDialog):
-    """Each storage plugged into the console, with a bar of how full it is."""
-
-    def __init__(self, app, drives):
-        super().__init__(app)
-        self.setWindowTitle(tr("storage_title"))
-        column = QVBoxLayout(self)
-        self.bars = []
-        for drive, free, total in drives:
-            name = tr("drive_hdd") if drive.lower() == "hdd1" else tr("drive_usb", drive=drive)
-            if free is None or not total:
-                column.addWidget(QLabel(tr("drive_unknown", name=name)))
-                continue
-            column.addWidget(QLabel(tr("storage_line", name=name, free=free / 2 ** 30, total=total / 2 ** 30)))
-            bar = QProgressBar()
-            bar.setRange(0, 1000)
-            bar.setValue(round((total - free) * 1000 / total))
-            bar.setFormat(tr("storage_used", percent=(total - free) * 100 / total))
-            if free < total * 0.1:
-                bar.setStyleSheet("QProgressBar::chunk { background: %s; }" % RED)
-            column.addWidget(bar)
-            self.bars.append(bar)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.rejected.connect(self.close)
-        column.addWidget(buttons)
-        self.resize(460, self.sizeHint().height())
-
-
-class AppsWindow(QDialog):
-    """The console's DashLaunch plugins and the applications Aurora found, as the PC read them."""
-
-    def __init__(self, app, ini_path, plugins, apps):
-        super().__init__(app)
-        self.setWindowTitle(tr("apps_title"))
-        column = QVBoxLayout(self)
-        tree = QTreeWidget()
-        tree.setHeaderLabels([tr("apps_col_name"), tr("apps_col_where"), tr("apps_col_state")])
-        tree.setRootIsDecorated(False)
-        tree.setUniformRowHeights(True)
-        heading = QTreeWidgetItem(tree, [tr("apps_plugins", path=ini_path or tr("apps_no_ini"))])
-        heading.setFirstColumnSpanned(True)
-        for plugin in plugins:
-            if plugin["present"] is False:
-                state, colour = tr("apps_missing"), RED
-            elif plugin["loaded"]:
-                state, colour = tr("apps_loaded"), GREEN
-            elif plugin["loaded"] is False:
-                state, colour = tr("apps_not_loaded"), ORANGE
-            else:
-                state, colour = tr("apps_present"), GREEN
-            line = QTreeWidgetItem(tree, ["%s  (%s)" % (plugin["name"], plugin["slot"]), plugin["path"], state])
-            line.setForeground(2, QColor(colour))
-        heading = QTreeWidgetItem(tree, [tr("apps_apps", count=len(apps))])
-        heading.setFirstColumnSpanned(True)
-        for entry in apps:
-            where = "%s:%s\\%s" % (entry["drive"], entry["folder"], entry["executable"])
-            QTreeWidgetItem(tree, [entry["title"], where, "%08X" % entry["title_id"] if entry["title_id"] else ""])
-        for row_ in range(tree.topLevelItemCount()):
-            item = tree.topLevelItem(row_)
-            if item.isFirstColumnSpanned():
-                font = item.font(0)
-                font.setBold(True)
-                item.setFont(0, font)
-        tree.setStyleSheet("QTreeWidget { background: #12181a; color: #edf1f2; }")   # the kit's lists are white
-        for section in (0, 1):
-            tree.header().setSectionResizeMode(section, QHeaderView.ResizeToContents)
-        column.addWidget(tree, 1)
-        edit = QPushButton(tr("plugins_edit"))
-        edit.clicked.connect(app._edit_plugins)
-        column.addWidget(edit, 0, Qt.AlignLeft)
-        self.resize(900, 460)
-
-
 class PluginEditor(QDialog):
     """The five DashLaunch plugin slots of launch.ini: reorder, empty, add a plugin from the PC, save with a backup."""
 
@@ -657,6 +612,7 @@ class LoginsDialog(QDialog):
             form.addRow(tr(key), field)
             self.fields[key] = field
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Cancel).setText(tr("cancel"))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
@@ -703,6 +659,11 @@ class App(QMainWindow):
         self.last_refresh = 0.0
         self.covers_busy = False
         self.log_history = []
+        self.console_seen = False       # the console's plugin has reached this PC since the start
+        self.played = ""                # the first game the console mounted since the start
+        self.start_results = None       # what the setup test said, for the first-installation page
+        self.start_busy = False
+        self.start_error = ""           # why the last plugin installation stopped
         self._build()
         self.settings["launches"] = self.settings.get("launches", 0) + 1
         save_settings(self.settings)
@@ -713,16 +674,23 @@ class App(QMainWindow):
         self._timer(STATUS_INTERVAL_MS, self._show_playing, repeat=True)
         self._timer(ADDRESS_CHECK_MS, self._check_address, repeat=True)
         self._timer(LINKS_CHECK_MS, self._check_links, repeat=True)
+        self._timer(SUPPORT_AFTER_MS, self._send_bubbles)
         QTimer.singleShot(1500, self._check_links)
         QTimer.singleShot(3000, self._check_address)
         if not self.settings["console_ip"]:
             QTimer.singleShot(1500, lambda: self._find_console(quiet=True))
         self._timer(MARKER_INTERVAL_MS, self._keep_marker, repeat=True)
         if self.settings["folders"]:
-            self._scan()
+            known = netiso_iso.recall(self._library_path(), self._library_made_with(self.settings))
+            if known:
+                self._show_tiles(known, [], None)     # last time's games at once; the disks are read behind
+                QTimer.singleShot(3000, self._scan)       # after the opening: reading would make it stutter
+            else:
+                self._scan()
         if self.settings["autostart_server"]:
             self._autostart_server()
         threading.Thread(target=self._look_for_update, daemon=True).start()
+        threading.Thread(target=netiso_player.preload, daemon=True).start()
         if minimized:
             self.showMinimized()
         elif not self.settings["welcome_shown"]:
@@ -735,7 +703,7 @@ class App(QMainWindow):
                    (self.group_discs, "tip_group_discs"), (self.fast_read, "tip_fast_read"),
                    (self.capture_button, "tip_capture"),
                    (self.record_button, "tip_record"), (self.audio_toggle, "tip_audio")]
-        targets += zip(self.tool_rows, ("tip_test", "tip_setup", "tip_view", "tip_xbla", "tip_dlc_backup", "tip_packages", "tip_apps", "tip_storage"))
+        targets += zip(self.tool_rows, ("tip_test", "tip_setup", "tip_view", "tip_xbla", "tip_dlc_backup", "tip_packages", "tip_homebrew"))
         for widget, key in targets:
             widget.setToolTip(tr(key))
 
@@ -748,10 +716,9 @@ class App(QMainWindow):
     # ---- layout
 
     def _build(self):
-        body = self.body = Background(self.settings["waves"])
+        body = self.body = Background(self.settings["background"])
         root = QVBoxLayout(body)
-        root.setContentsMargins(0, 0, 0, 10)
-        root.setSpacing(12)
+        root.setSpacing(GAP)
         root.setContentsMargins(0, 0, 0, 0)
         self.pages = QStackedWidget()
         self.docks, self.docked = {}, {}       # page -> (holder, its scroll area, what it hides); page -> tool shown
@@ -759,9 +726,13 @@ class App(QMainWindow):
         self.pages.addWidget(self._console_page())
         self.pages.addWidget(self._capture_page())
         self.pages.addWidget(self._settings_page())
+        self.pages.addWidget(self._support_page())
         header = self._header()
+        self.start_page = StartPage(self)
+        self.pages.addWidget(self.start_page)
         root.addWidget(header)
         root.addWidget(self.pages, 1)
+        root.addWidget(self._feedback_bar())
         status = self._status_bar()
         root.addWidget(status)
         self.around_games = (header, status)   # hidden in full screen
@@ -772,27 +743,42 @@ class App(QMainWindow):
         self._refresh_pc_ip()
         self._show_server_state()
         self._set_busy(self.busy)
+        keyboard_focus(body)
+        self.views.currentWidget().setFocus()
+        self._fit_width()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_width()
+
+    def _fit_width(self):
+        """In a small window the free space of the console leaves its place to the game's actions (it stays on the
+        console page)."""
+        if hasattr(self, "deck_space"):
+            self.deck_space.setVisible(self.width() >= 1420)
 
     def _header(self):
         """Name on the left, the four pages in a glass pill in the middle, the console's state on the right."""
         box = QWidget()
         line = QHBoxLayout(box)
-        line.setContentsMargins(22, 12, 22, 10)
-        brand = QLabel('<span style="color:%s; font-weight:600">net</span>iso manager' % GREEN, objectName="brand")
+        line.setContentsMargins(MARGIN, 16, MARGIN, 0)
+        brand = QLabel('<span style="color:%s; font-weight:600">net</span>iso manager' % GREEN, objectName="brand",
+                       alignment=start())
         line.addWidget(brand, 1)
-        pill = QFrame(objectName="pill")
+        pill = Panel(21)
         pivots = QHBoxLayout(pill)
         pivots.setContentsMargins(4, 4, 4, 4)
         pivots.setSpacing(2)
         self.pivots = []
         for index, key in enumerate(("qt_nav_games", "qt_nav_console", "qt_nav_capture", "qt_nav_settings")):
-            button = QPushButton(tr(key).lower(), objectName="pivot", checkable=True, autoExclusive=True,
+            button = QPushButton(tr(key), objectName="pivot", checkable=True, autoExclusive=True,
                                  checked=index == 0)
             button.clicked.connect(lambda _on, i=index: self._show_page(i))
             pivots.addWidget(button)
             self.pivots.append(button)
         line.addWidget(pill)
         state = QHBoxLayout()
+        state.setSpacing(12)
         state.addStretch()
         self.ring_text = QLabel(alignment=Qt.AlignRight | Qt.AlignVCenter)
         state.addWidget(self.ring_text)
@@ -808,7 +794,7 @@ class App(QMainWindow):
         links["server"] = self.server.running
         self.ring.set_states([links["server"], links["plugin"], links["ftp"], links["xbdm"]])
         ready = links["ftp"]   # the console answers; the ring shows the server apart
-        self.ring_text.setText("<b>%s</b><br><span style='color:#8c978f; font-size:9.5pt'>%s</span>" % (
+        self.ring_text.setText("<b>%s</b><br><span style='color:#a3ada5; font-size:9.5pt'>%s</span>" % (
             tr("qt_xbox_ready") if ready else tr("qt_xbox_unknown") if links["ftp"] is None else tr("qt_xbox_missing"),
             self.console_ip.text().strip() or tr("qt_no_address")))
 
@@ -821,12 +807,7 @@ class App(QMainWindow):
         self.links_busy = True
 
         def work():
-            import socket
-            try:
-                socket.create_connection((host, 21), timeout=1.5).close()
-                ftp = True
-            except OSError:
-                ftp = False
+            ftp = netiso_tools.ftp_answers(host)
             modules = netiso_content.loaded_modules(host) if ftp else None
             plugin = None if modules is None else any(name.startswith("netiso") for name in modules)
             self.events.put(("links", {"ftp": ftp, "xbdm": modules is not None, "plugin": plugin}))
@@ -843,56 +824,63 @@ class App(QMainWindow):
 
     def _sources(self):
         box, column = card(G["folder"], tr("qt_sources"))
-        buttons = QHBoxLayout()
-        buttons.addStretch()
-        add = QPushButton(tr("add_folder"))
-        add.setIcon(icon(G["add_folder"], GREEN))
-        add.clicked.connect(self._add_folder)
-        remove = QPushButton(tr("remove"))
-        remove.clicked.connect(self._remove_folder)
-        buttons.addWidget(add)
-        buttons.addWidget(remove)
-        column.addLayout(buttons)
         self.folder_list = QListWidget()
         self.folder_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.folder_list.setMinimumHeight(140)
         for folder in self.settings["folders"]:
             self.folder_list.addItem(QListWidgetItem(icon(G["folder"], "#f2c14e"), folder))
         column.addWidget(self.folder_list, 1)
-        refresh = QPushButton(tr("refresh"))
-        refresh.setIcon(icon(G["refresh"]))
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        add = with_icon(QPushButton(tr("add_folder")), G["add_folder"], GREEN)
+        add.clicked.connect(self._add_folder)
+        remove = QPushButton(tr("remove"))
+        remove.clicked.connect(self._remove_folder)
+        remove.setEnabled(False)
+        self.folder_list.itemSelectionChanged.connect(
+            lambda: remove.setEnabled(bool(self.folder_list.selectedItems())))
+        refresh = with_icon(QPushButton(tr("refresh")), G["refresh"])
         refresh.clicked.connect(lambda: self._scan())
-        column.addWidget(refresh)
-        toggles = QHBoxLayout()
-        self.recursive = Toggle(tr("qt_subfolders"), self.settings["recursive"])
+        for button in (add, remove):
+            buttons.addWidget(button)
+        buttons.addStretch()
+        buttons.addWidget(refresh)
+        column.addLayout(buttons)
+        self.recursive = Toggle(checked=self.settings["recursive"])
         self.recursive.toggled.connect(lambda _on: self._scan())
-        self.auto_detect = Toggle(tr("qt_autodetect"), self.settings["auto_detect"])
-        toggles.addWidget(self.recursive)
-        toggles.addWidget(self.auto_detect)
-        toggles.addStretch()
-        column.addLayout(toggles)
+        self.auto_detect = Toggle(checked=self.settings["auto_detect"])
+        column.addWidget(row(G["folder"], tr("qt_subfolders"), self.recursive))
+        column.addWidget(row(G["refresh"], tr("qt_autodetect"), self.auto_detect))
         return box
 
     def _games(self):
         """The games page: filters and views on top, the games, then the chosen game's details and actions."""
         page = QWidget()
         column = QVBoxLayout(page)
-        column.setContentsMargins(14, 0, 14, 0)
-        column.setSpacing(10)
+        column.setContentsMargins(MARGIN, 0, MARGIN, 0)
+        column.setSpacing(12)
         tools = QHBoxLayout()
-        tools.setSpacing(8)
+        tools.setSpacing(12)
         tools.addStretch()
         kinds, self.kind_buttons = seg([tr("qt_filter_all"), tr("qt_filter_arcade"), tr("qt_filter_multi")])
         self.kind = 0
         for index, button in enumerate(self.kind_buttons):
             button.clicked.connect(lambda _on, i=index: self._set_kind(i))
         tools.addWidget(kinds)
-        views, view_buttons = seg([tr("qt_view_shelf"), tr("qt_view_grid"), tr("qt_view_list").lower()],
+        views, view_buttons = seg([tr("qt_view_shelf"), tr("qt_view_grid"), tr("qt_view_list")],
                                   {"carousel": 0, "tiles": 1}.get(self.settings["games_view"], 2))
         for button, (index, mode) in zip(view_buttons, ((2, "carousel"), (1, "tiles"), (0, "list"))):
             button.clicked.connect(lambda _on, i=index, m=mode: self._set_view(i, m))
         tools.addWidget(views)
-        self.search = QLineEdit(placeholderText=tr("qt_search"))
-        self.search.addAction(icon(G["search"], "#8c978f"), QLineEdit.LeadingPosition)
+        self.style_button = QPushButton(objectName="small", toolTip=tr("qt_shelf_style"))
+        self.style_button.setMinimumWidth(140)      # the row does not move from one name to the other
+        styles = QMenu(self.style_button)
+        for name in SHELF_STYLES:
+            styles.addAction(tr("qt_shelf_" + name), lambda n=name: self._set_shelf_style(n))
+        self.style_button.setMenu(styles)
+        tools.addWidget(self.style_button)
+        self.search = QLineEdit(placeholderText=tr("qt_search"), objectName="search")
+        self.search.addAction(icon(G["search"], "#a3ada5"), QLineEdit.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         self.search.setFixedWidth(240)
         self.search.textChanged.connect(self._filter_games)
@@ -906,6 +894,7 @@ class App(QMainWindow):
         tools.addWidget(self.zoom_icon)
         tools.addWidget(self.zoom)
         self.focus_button = QPushButton(objectName="view", toolTip=tr("qt_focus"))
+        self.focus_button.setAccessibleName(tr("qt_focus"))
         self.focus_button.setIcon(icon(G["fullscreen"]))
         self.focus_button.clicked.connect(self._toggle_focus)
         tools.addWidget(self.focus_button)
@@ -915,8 +904,7 @@ class App(QMainWindow):
         self.counts.hide()
         if not hasattr(self, "shortcuts"):   # the window is rebuilt when the language changes
             self.shortcuts = [QShortcut(QKeySequence("F11"), self, activated=self._toggle_focus),
-                              QShortcut(QKeySequence("Escape"), self,
-                                        activated=lambda: self.focused and self._toggle_focus())]
+                              QShortcut(QKeySequence("Escape"), self, activated=self._escape)]
 
         keys = ("col_game", "col_disc", "col_size", "col_title", "col_folder", "col_state")
         self.table = QTableWidget(0, len(keys) + 1)
@@ -942,44 +930,79 @@ class App(QMainWindow):
         self.views.addWidget(self.grid)
         self.carousel = CoverCarousel(self.grid)
         self.carousel.big = self._sharp_cover
+        self.carousel.set_style(self.settings["shelf_style"])
         self.carousel.menu_requested.connect(lambda row, where: self._game_menu(self.tiles[row], where))
         self.views.addWidget(self.carousel)
         self.views.setCurrentIndex({"tiles": 1, "carousel": 2}.get(self.settings["games_view"], 0))
         self._show_zoom()
         column.addWidget(self.views, 1)
+        column.addWidget(self._no_games(), 1)
 
-        deck = QHBoxLayout()
-        deck.setContentsMargins(6, 4, 6, 12)
-        deck.setSpacing(6)
+        self.deck = Panel()
+        deck = QHBoxLayout(self.deck)
+        deck.setContentsMargins(PAD, 12, PAD, 12)
+        deck.setSpacing(8)
         self.game_meta = QLabel(objectName="sub")
-        self.game_meta.setMinimumWidth(230)
+        self.game_meta.setMinimumWidth(200)
         deck.addWidget(self.game_meta)
         deck.addStretch()
         on_game = lambda action: lambda: (self._selected_tile() and action(self._selected_tile()))
-        self.play_button = QPushButton(tr("qt_act_play"), objectName="play")
-        self.play_button.setIcon(icon(G["play"], "white"))
+        self.play_button = with_icon(QPushButton(tr("qt_act_play"), objectName="play"), G["play"], "white")
         self.play_button.clicked.connect(on_game(self._play_on_console))
         deck.addWidget(self.play_button)
         self.deck_buttons = {}
         for key, name, label, action in (("capture", G["screen"], "qt_act_capture", self._capture),
-                                         ("clip", G["play"], "qt_act_clip", self._toggle_record),
+                                         ("clip", G["video"], "qt_act_clip", self._toggle_record),
                                          ("tile", G["tiles"], "qt_act_tile", on_game(self._send_tile)),
                                          ("disc", G["disc"], "next_disc", self._next_disc),
                                          ("god", G["download"], "qt_act_install", on_game(self._install_god)),
                                          ("more", G["chevron"], "qt_act_more", self._more_menu)):
-            button = QPushButton(tr(label), objectName="act")
-            button.setIcon(icon(name))
+            button = with_icon(QPushButton(tr(label)), name)
             button.clicked.connect(action)
             deck.addWidget(button)
             self.deck_buttons[key] = button
         self.game_buttons = [self.deck_buttons["disc"], self.deck_buttons["more"]]
         deck.addStretch()
         self.deck_space = QLabel(objectName="sub", alignment=Qt.AlignRight | Qt.AlignVCenter)
-        self.deck_space.setMinimumWidth(230)
+        self.deck_space.setMinimumWidth(200)
         deck.addWidget(self.deck_space)
-        column.addLayout(deck)
+        column.addWidget(self.deck)
         self._fill_tree()
         return page
+
+    def _no_games(self):
+        """What the games page shows when there is nothing to show: what to do, instead of an empty window."""
+        self.empty = QWidget()
+        around = QVBoxLayout(self.empty)
+        box = Panel()
+        box.setFixedWidth(480)
+        column = QVBoxLayout(box)
+        column.setContentsMargins(32, 32, 32, 32)
+        column.setSpacing(16)
+        column.addWidget(glyph(G["folder"]), 0, Qt.AlignHCenter)
+        self.empty_text = QLabel(alignment=Qt.AlignCenter, wordWrap=True)
+        column.addWidget(self.empty_text)
+        self.empty_button = with_icon(QPushButton(tr("add_folder"), objectName="play"), G["add_folder"], "white")
+        self.empty_button.clicked.connect(self._add_folder)
+        column.addWidget(self.empty_button, 0, Qt.AlignHCenter)
+        self.empty_start = QPushButton(tr("start_title"))
+        self.empty_start.clicked.connect(lambda: self._show_page(5))
+        column.addWidget(self.empty_start, 0, Qt.AlignHCenter)
+        around.addStretch()
+        around.addWidget(box, 0, Qt.AlignHCenter)
+        around.addStretch()
+        return self.empty
+
+    def _show_empty(self, shown):
+        """shown: how many games the filters leave."""
+        self.empty.setVisible(not shown)
+        self.views.setVisible(bool(shown))
+        self.deck.setVisible(bool(shown))
+        no_folder = not self.settings["folders"]
+        self.empty_button.setVisible(no_folder or (not self.tiles and self.scanned is not None))
+        self.empty_start.setVisible(no_folder)
+        self.empty_text.setText(tr("qt_empty_filter") if self.tiles else tr("qt_empty_start") if no_folder
+                                else tr("qt_empty_scanning") if self.scanned is None else tr("no_games"))
 
     def _more_menu(self):
         tile = self._selected_tile()
@@ -996,11 +1019,11 @@ class App(QMainWindow):
         if tile is None:
             self.game_meta.setText("")
             return
-        size = sum(game.size for game in tile.games) / 1e9
+        size = sum(game.size for game in tile.games)
         on_console = self.states.get(tile.name) == "console"
         xbla = any(game.is_xbla for game in tile.games)
         where = (tr("qt_meta_console") if on_console else tr("qt_meta_arcade") if xbla else tr("qt_meta_network"))
-        detail = (tr("qt_meta_discs", count=len(tile.games)) + ", " if tile.multi_disc else "") + tr("qt_gb", size=size)
+        detail = (tr("qt_meta_discs", count=len(tile.games)) + ", " if tile.multi_disc else "") + gb(size)
         self.game_meta.setText("<b style='color:#e8ede9'>%s</b><br>%s" % (where, detail))
         self.deck_buttons["disc"].setVisible(tile.multi_disc)
         self.deck_buttons["god"].setVisible(not on_console and not xbla)
@@ -1028,6 +1051,7 @@ class App(QMainWindow):
                 if self.states.get(tile.name) != "netiso":
                     netiso_console.send_one(settings, tile, stub)
                 folder = "/" + settings["remote_root"].strip("/") + "/" + tile.name
+                self.server.console_ready.wait(CONSOLE_READY_S)
                 netiso_content.launch_on_console(settings["console_ip"], settings["http_user"],
                                                  settings["http_password"], folder)
                 result = tr("qt_launched", name=tile.name)
@@ -1045,13 +1069,13 @@ class App(QMainWindow):
         """A page: its cards side by side, each column scrolling on its own."""
         page = QWidget()
         line = QHBoxLayout(page)
-        line.setContentsMargins(14, 0, 14, 0)
-        line.setSpacing(14)
+        line.setContentsMargins(MARGIN, 0, MARGIN, 0)
+        line.setSpacing(GAP)
         for stretch, cards in columns:
             holder = QWidget(objectName="transparent")
             stack = QVBoxLayout(holder)
             stack.setContentsMargins(0, 0, 0, 0)
-            stack.setSpacing(14)
+            stack.setSpacing(GAP)
             for card_ in cards:
                 stack.addWidget(card_)
             stack.addStretch()
@@ -1062,82 +1086,86 @@ class App(QMainWindow):
         """Address, server and sync on top; then storage, plugins, updates and apps read from the console."""
         page = QWidget()
         column = QVBoxLayout(page)
-        column.setContentsMargins(14, 0, 14, 0)
-        column.setSpacing(12)
+        column.setContentsMargins(MARGIN, 0, MARGIN, 0)
+        column.setSpacing(GAP)
+        bar = Panel()
+        links = QVBoxLayout(bar)
+        links.setContentsMargins(PAD, 16, PAD, 12)
+        links.setSpacing(12)
         top = QHBoxLayout()
-        top.setSpacing(10)
+        top.setSpacing(12)
         self.console_state = QLabel()
         self.console_ip = QLineEdit(self.settings["console_ip"], placeholderText=tr("console_ip"))
-        self.console_ip.setFixedWidth(200)
+        self.console_ip.setAccessibleName(tr("console_ip"))
+        self.console_ip.setFixedWidth(180)
         top.addWidget(self.console_ip)
         self.find_button = QPushButton(tr("find_button"))
         self.find_button.clicked.connect(self._find_console)
         top.addWidget(self.find_button)
         top.addWidget(self.console_state)
         top.addStretch()
-        self.server_state = QLabel()
-        top.addWidget(self.server_state)
-        self.server_toggle = Toggle()
-        self.server_toggle.clicked.connect(self._toggle_server)
-        top.addWidget(self.server_toggle)
-        self.refresh_console_button = QPushButton(tr("qt_refresh_console"))
-        self.refresh_console_button.setIcon(icon(G["refresh"]))
+        self.refresh_console_button = with_icon(QPushButton(tr("qt_refresh_console")), G["refresh"])
         self.refresh_console_button.clicked.connect(self._refresh_console)
         top.addWidget(self.refresh_console_button)
-        self.push_button = QPushButton(tr("sync_button"), objectName="sync")
-        self.push_button.setIcon(icon(G["sync"], "white", 22))
-        self.push_button.setIconSize(QSize(22, 22))
+        self.push_button = with_icon(QPushButton(tr("sync_button"), objectName="sync"), G["sync"], "white")
         self.push_button.clicked.connect(self._push)
         top.addWidget(self.push_button)
-        column.addLayout(top)
+        links.addLayout(top)
         info = QHBoxLayout()
-        self.playing = QLabel(tr("nothing_playing"), objectName="sub")
+        info.setSpacing(12)
+        self.playing = Elided(tr("nothing_playing"), objectName="sub")
         self.pc_ip = QLabel(objectName="sub")
-        self.flow = TransferFlow((("PC", tr("qt_flow_pc")), ("NetISO", tr("qt_flow_netiso")),
-                                  ("Xbox 360", tr("qt_flow_console"))))
-        self.flow.setParent(page)
-        self.flow.hide()   # the ring in the header says the same, smaller
-        info.addWidget(self.playing)
-        info.addSpacing(24)
         info.addWidget(self.pc_ip)
-        info.addStretch()
+        info.addSpacing(12)
+        info.addWidget(self.playing, 1)
         self.fast_read = Toggle(tr("qt_fast_loading"), checked=self.settings["fast_read"])
         info.addWidget(self.fast_read)
-        column.addLayout(info)
+        info.addSpacing(12)
+        self.server_state = QLabel()
+        info.addWidget(self.server_state)
+        self.server_toggle = Toggle()
+        self.server_toggle.setAccessibleName(tr("qt_server"))
+        self.server_toggle.clicked.connect(self._toggle_server)
+        info.addWidget(self.server_toggle)
+        links.addLayout(info)
+        column.addWidget(bar)
+
+        strip = QHBoxLayout()
+        strip.setSpacing(12)
+        self.tool_rows = []
+        # plugins, applications and storage are on this page already: no tool for them
+        for name, key, action in ((G["list"], "qt_tool_test", self._test_setup),
+                                  (G["bolt"], "qt_tool_setup", lambda: self._setup()),
+                                  (G["screen"], "qt_tool_view", self._open_view),
+                                  (G["destination"], "qt_tool_xbla", self._copy_packages_from_pc),
+                                  (G["download"], "qt_tool_dlc", self._backup_dlc),
+                                  (G["disc"], "qt_tool_packages", self._show_packages),
+                                  (G["pad"], "qt_tool_homebrew", self._show_homebrew)):
+            button = tool(name, tr(key))
+            button.clicked.connect(action)
+            strip.addWidget(button, 1)
+            self.tool_rows.append(button)
+        self.test_button, self.setup_button = self.tool_rows[:2]
+        column.addLayout(strip)
 
         columns = QHBoxLayout()
-        columns.setSpacing(16)
+        columns.setSpacing(GAP)
         self.console_columns, self.console_scrolls = [], []
-        for key in ("qt_storage", "qt_plugins_ini", "qt_updates_dlc"):
+        for name, key in ((G["drive"], "qt_storage"), (G["wrench"], "qt_plugins_ini"), (G["download"], "qt_updates_dlc")):
+            box, inside = card(name, tr(key))
             holder = QWidget(objectName="transparent")
             stack = QVBoxLayout(holder)
             stack.setContentsMargins(0, 0, 0, 0)
-            stack.setSpacing(8)
-            stack.addWidget(QLabel(tr(key), objectName="label"))
             body = QVBoxLayout()
             body.setSpacing(8)
             stack.addLayout(body)
             stack.addStretch()
+            inside.addWidget(scrolled(holder), 1)
             self.console_columns.append(body)
-            self.console_scrolls.append(scrolled(holder))
-            columns.addWidget(self.console_scrolls[-1], 1)
-        self.console_row = columns
+            self.console_scrolls.append(box)
+            columns.addWidget(box, 1)
         self._add_dock(1, columns, self.console_scrolls[1:])
         column.addLayout(columns, 1)
-
-        tools = []
-        for name, key, action in ((G["list"], "test_button", self._test_setup),
-                                  (G["download"], "setup_button", lambda: self._setup()),
-                                  (G["screen"], "view_button", self._open_view),
-                                  (G["download"], "xbla_button", self._copy_packages_from_pc),
-                                  (G["folder"], "dlc_backup_button", self._backup_dlc),
-                                  (G["download"], "packages_button", self._show_packages)):
-            # plugins, applications and storage are on this page already: no window for them
-            line = row(name, tr(key))
-            line.clicked.connect(action)
-            tools.append(line)
-        self.test_button, self.setup_button = tools[0], tools[1]
-        self.tool_rows = tools
         self._set_console_state(None)
         self._show_overview(None)
         return page
@@ -1181,21 +1209,15 @@ class App(QMainWindow):
 
     def _show_overview(self, data):
         """Fills the console page's three columns, and the free space under the games."""
-        self.overview_data = data
         storage, plugins, updates = self.console_columns
-        for line in self.tool_rows:          # kept across refreshes: taken out before the columns are emptied
-            storage.removeWidget(line)
-            line.setParent(None)
         for layout in self.console_columns:
             self._clear(layout)
         if not isinstance(data, dict):
             text = tr("qt_console_unread") if data is None else tr("qt_console_unread_error", error=data)
-            storage.addWidget(QLabel(text, objectName="sub", wordWrap=True))
+            storage.addWidget(QLabel(text, objectName="hint", wordWrap=True))
+            for column in (plugins, updates):
+                column.addWidget(QLabel(tr("qt_waiting_console"), objectName="hint", wordWrap=True))
             self.deck_space.setText("")
-            storage.addSpacing(10)
-            storage.addWidget(QLabel(tr("qt_tools"), objectName="label"))
-            for line in self.tool_rows:
-                storage.addWidget(line)
             return
         names = {"hdd1": tr("qt_drive_hdd")}
         spaces = []
@@ -1205,19 +1227,12 @@ class App(QMainWindow):
                 storage.addWidget(item_line("?", label, tr("qt_space_unknown")))
                 continue
             warn = free / total < 0.1
-            storage.addWidget(meter(tr("qt_gb", size=free / 1e9),
-                                    tr("qt_space_of", drive=label.lower(), total=tr("qt_gb", size=total / 1e9)),
-                                    1 - free / total, warn))
-            spaces.append("%s <b style='color:%s'>%s</b>" % (label.lower(), RED if warn else "#e8ede9", tr("qt_gb", size=free / 1e9)))
+            storage.addWidget(meter(label, gb(free), tr("qt_space_of", total=gb(total)), 1 - free / total,
+                                    tr("qt_nearly_full") if warn else ""))
+            spaces.append("%s <b style='color:%s'>%s</b>" % (label, RED if warn else "#e8ede9", gb(free)))
         self.deck_space.setText("<br>".join(spaces))
-        dlc_size = sum(d["size"] for d in data["dlc"]) / 1e9
-        save = QPushButton(tr("qt_save_dlc"), objectName="smallgo")
-        save.clicked.connect(self._backup_dlc)
-        storage.addWidget(item_line(str(len(data["dlc"])), tr("qt_dlc_count"), tr("qt_gb", size=dlc_size), save))
-        storage.addSpacing(10)
-        storage.addWidget(QLabel(tr("qt_tools"), objectName="label"))
-        for line in self.tool_rows:
-            storage.addWidget(line)
+        dlc_size = sum(d["size"] for d in data["dlc"])
+        storage.addWidget(item_line(str(len(data["dlc"])), tr("qt_dlc_count"), gb(dlc_size)))
 
         loaded, present = data["loaded"], data["present"]
 
@@ -1231,6 +1246,8 @@ class App(QMainWindow):
 
         if not data["slots"]:
             plugins.addWidget(QLabel(tr("no_launch_ini"), objectName="sub", wordWrap=True))
+        if data["restart"]:
+            plugins.addWidget(QLabel(tr("qt_restart_pending"), objectName="warn", wordWrap=True))
         for slot, path in enumerate(data["slots"], 1):
             if not path:
                 add = QPushButton(tr("qt_add"), objectName="small")
@@ -1244,7 +1261,7 @@ class App(QMainWindow):
                 for entry in data["hub"] or []:
                     sub = item_line("+", entry.replace("/", "\\").rsplit("\\", 1)[-1].rsplit(".", 1)[0],
                                     tr("qt_by_hub"), state(entry))
-                    sub.setContentsMargins(26, 0, 0, 0)
+                    sub.layout().setContentsMargins(36, 8, 12, 8)
                     plugins.addWidget(sub)
         edit = QPushButton(tr("qt_edit_plugins"))
         edit.clicked.connect(self._edit_plugins)
@@ -1260,7 +1277,7 @@ class App(QMainWindow):
             if active >= fetched:
                 continue
             text = tr("qt_tu_waiting", version=fetched) if not active else tr("qt_tu_older", active=active, version=fetched)
-            updates.addWidget(item_line(covers.get(title_id, "?"), name, text, QLabel(tr("qt_tu_in_aurora"), objectName="warn")))
+            updates.addWidget(item_line(covers.get(title_id, "?"), name, text, QLabel(tr("qt_tu_in_aurora"), objectName="todo")))
             shown += 1
         for title_id, count in sorted(dlc_by_title.items(), key=lambda kv: -kv[1])[:6]:
             tile = next((t for t in self.tiles if t.title_id == title_id), None)
@@ -1269,7 +1286,7 @@ class App(QMainWindow):
                 shown += 1
         if not shown:
             updates.addWidget(QLabel(tr("qt_all_up_to_date"), objectName="sub", wordWrap=True))
-        updates.addSpacing(10)
+        updates.addSpacing(8)
         updates.addWidget(QLabel(tr("qt_apps"), objectName="label"))
         for app in data["apps"] or []:
             updates.addWidget(item_line((app["title"] or "?")[:1].upper(), app["title"],
@@ -1277,66 +1294,36 @@ class App(QMainWindow):
 
     def _capture_page(self):
         """The last screenshot in big, the clips, the live view and the live sound."""
-        page = QWidget()
-        line = QHBoxLayout(page)
-        line.setContentsMargins(14, 0, 14, 0)
-        line.setSpacing(18)
-        left = QVBoxLayout()
-        left.addWidget(QLabel(tr("qt_last_capture"), objectName="label"))
-        self.last_shot = QLabel(alignment=Qt.AlignCenter, objectName="sub")
-        self.last_shot.setMinimumSize(480, 270)
-        self.last_shot.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        shot, left = card(G["screen"], tr("qt_last_capture"))
+        self.last_shot = Picture()
         left.addWidget(self.last_shot)
-        facts = QHBoxLayout()
-        for title, text in (("1280 x 720", tr("qt_fact_exact")), ("xbdm", tr("qt_fact_xbdm")),
-                            ("PNG", video_folder())):
-            facts.addWidget(self._fact(title, text))
-        left.addLayout(facts)
+        left.addWidget(QLabel(tr("qt_shot_facts"), objectName="hint", wordWrap=True))
         buttons = QHBoxLayout()
-        self.capture_button = QPushButton(tr("qt_new_capture"), objectName="play")
+        buttons.setSpacing(8)
+        self.capture_button = with_icon(QPushButton(tr("qt_new_capture"), objectName="play"), G["screen"], "white")
         self.capture_button.clicked.connect(self._capture)
         buttons.addWidget(self.capture_button)
-        folder = QPushButton(tr("qt_open_folder"))
-        folder.clicked.connect(lambda: (os.makedirs(video_folder(), exist_ok=True), os.startfile(video_folder())))
+        folder = with_icon(QPushButton(tr("qt_open_folder"), toolTip=video_folder()), G["folder"])
+        folder.clicked.connect(self._hint_folder)
         buttons.addWidget(folder)
         buttons.addStretch()
         left.addLayout(buttons)
-        left.addStretch()
-        line.addLayout(left, 135)
 
-        holder = QWidget(objectName="transparent")
-        right = QVBoxLayout(holder)
-        right.setContentsMargins(0, 0, 0, 0)
-        right.setSpacing(8)
-        right.addWidget(QLabel(tr("qt_clips"), objectName="label"))
-        right.addWidget(self._record_section())
-        right.addWidget(item_line("\u2716", tr("purge_button"), tr("qt_purge_hint"), self.clip_purge))
+        clips, middle = card(G["video"], tr("qt_clips"))
+        middle.addWidget(self._record_section())
         self.clip_list = QVBoxLayout()
-        self.clip_list.setSpacing(6)
-        right.addLayout(self.clip_list)
-        right.addSpacing(8)
-        right.addWidget(QLabel(tr("qt_live_view"), objectName="label"))
+        self.clip_list.setSpacing(8)
+        middle.addLayout(self.clip_list)
+        middle.addWidget(item_line(G["remove"], tr("purge_button"), tr("qt_purge_hint"), self.clip_purge))
+
+        live, right = card(G["wifi"], tr("qt_live_card"))
         view = QPushButton(tr("qt_live_start"), objectName="small")
         view.clicked.connect(self._open_view)
-        right.addWidget(item_line("\u25a3", tr("qt_live_size"), tr("qt_live_honest"), view))
-        right.addSpacing(8)
-        right.addWidget(QLabel(tr("qt_sound"), objectName="label"))
+        right.addWidget(item_line(G["screen"], tr("qt_live_size"), tr("qt_live_honest"), view))
         right.addWidget(self._audio_section())
-        right.addStretch()
-        line.addWidget(scrolled(holder), 100)
+        page = self._page((13, [shot]), (10, [clips, live]))
         self._show_captures()
         return page
-
-    def _fact(self, title, text):
-        box = QFrame(objectName="line")
-        column = QVBoxLayout(box)
-        column.setContentsMargins(12, 8, 12, 8)
-        column.setSpacing(0)
-        column.addWidget(QLabel("<b>%s</b>" % title))
-        label = QLabel(text, objectName="sub")
-        label.setWordWrap(True)
-        column.addWidget(label)
-        return box
 
     def _show_captures(self):
         """The newest screenshot and the four newest clips of the capture folder."""
@@ -1346,22 +1333,17 @@ class App(QMainWindow):
         except OSError:
             files = []
         shot = next((f for f in files if f.lower().endswith(".png")), None)
-        pixmap = QPixmap(shot) if shot else QPixmap()
-        if pixmap.isNull():
-            self.last_shot.setText(tr("qt_no_capture"))
-        else:
-            width = max(480, self.pages.width() * 0.55 - 40)
-            self.last_shot.setPixmap(pixmap.scaled(int(width), int(width * 9 / 16), Qt.KeepAspectRatio,
-                                                   Qt.SmoothTransformation))
+        self.last_shot.show_picture(QPixmap(shot) if shot else QPixmap(), tr("qt_no_capture"))
         self._clear(self.clip_list)
         for path in [f for f in files if f.lower().endswith(".mp4")][:4]:
             open_ = QPushButton(tr("qt_open"), objectName="small")
+            open_.setFocusPolicy(Qt.TabFocus)
             open_.clicked.connect(lambda _on, p=path: os.startfile(p))
             stamp = time.strftime("%d/%m %H:%M", time.localtime(os.path.getmtime(path)))
-            self.clip_list.addWidget(item_line("\u25b6", os.path.basename(path), stamp, open_))
+            self.clip_list.addWidget(item_line(G["play"], os.path.basename(path), stamp, open_))
 
     def _settings_page(self):
-        """Folders on the left; one list of settings on the right, with the language, the guide and the log."""
+        """Folders and start-up on the left; the console, the look and the help on the right."""
         logins = row(G["user"], tr("qt_logins"))
         logins.clicked.connect(lambda: self._edit_logins(tr("qt_logins"), LOGIN_KEYS))
         destination = row(G["destination"], tr("qt_destination"))
@@ -1371,8 +1353,6 @@ class App(QMainWindow):
         self.autostart = Toggle(checked=self.settings["autostart_server"])
         self.with_windows = Toggle(checked=netiso_winstart.is_enabled())
         self.with_windows.toggled.connect(self._toggle_windows_start)
-        self.waves = Toggle(checked=self.settings["waves"])
-        self.waves.toggled.connect(self._toggle_waves)
         self.xenia_row = row(G["play"], self._xenia_text())
         self.xenia_row.clicked.connect(self._choose_xenia)
         language = QPushButton(netiso_i18n.LANGUAGES[netiso_i18n.language()], objectName="small")
@@ -1382,24 +1362,133 @@ class App(QMainWindow):
         language.setMenu(menu)
         guide = row(G["help"], tr("qt_guide"))
         guide.clicked.connect(self._open_guide)
+        first = row(G["bolt"], tr("start_title"))
+        first.clicked.connect(lambda: self._show_page(5))
         support = row(G["heart"], tr("qt_support"))
-        support.clicked.connect(self._open_donation_page)
+        support.clicked.connect(lambda: self._show_page(4))
         self.log_window = self._journal()
         self.log_toggle = Toggle(checked=self.settings["log_window"])
         self.log_toggle.toggled.connect(self._toggle_log)
-        box, column = card(G["gear"], tr("qt_nav_settings"))
-        for line in (logins, destination, row(G["tiles"], tr("group_discs"), self.group_discs),
-                     row(G["power"], tr("autostart"), self.autostart),
-                     row(G["info"], tr("start_with_windows"), self.with_windows),
-                     row(G["screen"], tr("qt_waves"), self.waves),
-                     row(G["file"], tr("qt_log_window"), self.log_toggle), self.xenia_row,
-                     row(G["globe"], tr("qt_language"), language), guide, support):
-            column.addWidget(line)
-        page = self._page((4, [self._sources()]), (5, [box]))
+        self.intro_toggle = Toggle(checked=self.settings["intro"])
+        self.intro_toggle.toggled.connect(lambda on: on and self.play_intro())      # switching it on shows it
+        cards = []
+        for name, title, lines in (
+                (G["power"], "qt_set_start", (row(G["wifi"], tr("autostart"), self.autostart),
+                                              row(G["screen"], tr("start_with_windows"), self.with_windows))),
+                (G["help"], "qt_set_help", (first, guide, row(G["file"], tr("qt_log_window"), self.log_toggle), support)),
+                (G["pad"], "qt_set_console", (logins, destination, row(G["tiles"], tr("group_discs"), self.group_discs),
+                                              self.xenia_row)),
+                (G["tiles"], "qt_set_look", (self._scene_choice(), row(G["play"], tr("qt_intro"), self.intro_toggle),
+                                              row(G["globe"], tr("qt_language"), language)))):
+            box, column = card(name, tr(title))
+            column.setSpacing(4)
+            for line in lines:
+                column.addWidget(line)
+            cards.append(box)
+        page = self._page((4, [self._sources()] + cards[:2]), (5, cards[2:]))
         self._add_dock(3, page.layout(), [page.layout().itemAt(1).widget()], 5)
         if self.settings["log_window"]:
             QTimer.singleShot(0, self.log_window.show)
         return page
+
+    def _scene_choice(self):
+        """The backgrounds as small moving pictures, three on a line."""
+        box = QWidget(objectName="transparent")
+        grid = QGridLayout(box)
+        grid.setContentsMargins(0, 8, 0, 8)
+        grid.setSpacing(12)
+        self.scene_buttons = {}
+        for index, name in enumerate(SCENES):
+            button = SceneButton(name, tr("qt_scene_" + name))
+            button.setChecked(name == self.body.scene_name)
+            button.clicked.connect(lambda _on, n=name: self._set_scene(n))
+            grid.addWidget(button, index // 3, index % 3)
+            self.scene_buttons[name] = button
+        return box
+
+    def play_intro(self):
+        """The opening animation, unless Windows was told not to animate."""
+        if windows_animations() and self.findChild(Intro) is None:
+            Intro(self, self.ring)
+
+    def _support_page(self):
+        """Why and how to help: the donation, what NetISO does for this library, and the ways that cost nothing."""
+        page = QWidget(objectName="transparent")
+        column = QVBoxLayout(page)
+        column.setContentsMargins(MARGIN, 0, MARGIN, 0)
+        column.setSpacing(GAP)
+        hero = Panel(24)
+        line = QHBoxLayout(hero)
+        line.setContentsMargins(24, 16, 32, 16)
+        line.setSpacing(32)
+        line.addWidget(SupportScene(), 2)
+        words = QVBoxLayout()
+        words.setSpacing(16)
+        words.addStretch()
+        words.addWidget(QLabel(tr("support_title"), objectName="hero", wordWrap=True))
+        words.addWidget(QLabel(tr("support_text"), wordWrap=True))
+        buttons = QHBoxLayout()
+        buttons.setSpacing(12)
+        give = with_icon(QPushButton(tr("support_kofi"), objectName="play"), G["coffee"], "white")
+        give.clicked.connect(self._open_donation_page)
+        buttons.addWidget(give)
+        buttons.addStretch()
+        words.addLayout(buttons)
+        words.addWidget(QLabel(tr("support_where"), objectName="hint", wordWrap=True))
+        words.addStretch()
+        line.addLayout(words, 3)
+        column.addWidget(hero, 1)
+
+        facts = QHBoxLayout()
+        facts.setSpacing(GAP)
+        self.support_facts = []
+        for key in ("support_games", "support_discs", "support_space"):
+            box = Panel()
+            inside = QVBoxLayout(box)
+            inside.setContentsMargins(PAD, 12, PAD, 16)
+            inside.setSpacing(0)
+            number = QLabel(objectName="big", alignment=start())
+            inside.addWidget(number)
+            inside.addWidget(QLabel(tr(key), objectName="hint", wordWrap=True))
+            facts.addWidget(box, 1)
+            self.support_facts.append(number)
+        column.addLayout(facts)
+
+        free, inside = card(G["star"], tr("support_free"))
+        ways = QHBoxLayout()
+        ways.setSpacing(12)
+        for name, key, action in ((G["star"], "support_star", lambda: webbrowser.open(REPOSITORY)),
+                                  (G["bug"], "support_issue", self._report_issue),
+                                  (G["share"], "support_share", self._copy_link),
+                                  (G["code"], "support_code", lambda: webbrowser.open(REPOSITORY + "#building"))):
+            button = tool(name, tr(key))
+            button.clicked.connect(action)
+            ways.addWidget(button, 1)
+        inside.addLayout(ways)
+        column.addWidget(free)
+        return scrolled(page)
+
+    def _show_support_facts(self):
+        on_pc = [tile for tile in self.tiles if self.states.get(tile.name) != "console"]
+        values = (str(len(self.tiles)), str(sum(len(tile.games) for tile in on_pc)),
+                  gb(sum(game.size for tile in on_pc for game in tile.games)))
+        for label, value in zip(self.support_facts, values):
+            label.setText(value)
+
+    def _copy_link(self):
+        QGuiApplication.clipboard().setText(REPOSITORY)
+        self._log(tr("support_copied"))
+
+    def _send_bubbles(self):
+        """The heart of the bottom bar beats and lets bubbles rise. Waits for a moment when the window is in view."""
+        if not windows_animations():
+            return
+        if not self.isVisible() or self.isMinimized() or not self.heart.isVisible():
+            self._timer(60 * 1000, self._send_bubbles)
+            return
+        where = self.heart.mapTo(self.body, self.heart.rect().center())
+        self.heart.beat_for(int(BubbleRise.SECONDS * 1000))
+        BubbleRise(self.body, where.x(), where.y() - 12)
 
     def _journal(self):
         """The full log in a small window of its own, opened from the settings: the bottom bar shows the last line."""
@@ -1425,11 +1514,22 @@ class App(QMainWindow):
 
     def _add_dock(self, page, row_layout, hides, stretch=2):
         """Room on the right of a page where its tools open, in place of the columns they hide."""
-        holder = QWidget(objectName="transparent")
+        outer = Panel()
+        around = QVBoxLayout(outer)
+        around.setContentsMargins(PAD, PAD, PAD, PAD)
+        around.setSpacing(12)
+        head = QHBoxLayout()
+        title = QLabel(objectName="card_title")
+        head.addWidget(title, 1)
+        close = QPushButton(tr("qt_back"))
+        head.addWidget(close)
+        around.addLayout(head)
+        holder = QWidget(objectName="dock")
         stack = QVBoxLayout(holder)
         stack.setContentsMargins(0, 0, 0, 0)
-        stack.setSpacing(10)
-        outer = scrolled(holder)
+        around.addWidget(scrolled(holder), 1)
+        close.clicked.connect(lambda: self._undock(page))
+        outer.title, outer.close_button = title, close
         outer.hide()
         row_layout.addWidget(outer, stretch)
         self.docks[page] = (holder, outer, hides)
@@ -1440,13 +1540,12 @@ class App(QMainWindow):
         self._undock(page)
         holder, outer, hides = self.docks[page]
         dialog.setWindowFlags(Qt.Widget)
-        stack = holder.layout()
-        stack.addWidget(QLabel(dialog.windowTitle(), objectName="label"))
-        stack.addWidget(dialog, 1)
-        if back:
-            button = QPushButton(tr("qt_back"))
-            button.clicked.connect(dialog.reject)
-            stack.addWidget(button, 0, Qt.AlignLeft)
+        outer.title.setText(dialog.windowTitle())
+        outer.close_button.setVisible(back)
+        if dialog.layout():
+            dialog.layout().setContentsMargins(0, 0, 0, 0)
+        holder.layout().addWidget(dialog, 1)
+        keyboard_focus(dialog)
         for widget in hides:
             widget.hide()
         outer.show()
@@ -1481,24 +1580,30 @@ class App(QMainWindow):
                  ("Y", "qt_edit_plugins", "_edit_plugins"), ("B", "qt_back", "_hint_back")),
              2: (("A", "qt_new_capture", "_capture"), ("X", "qt_act_clip", "_toggle_record"),
                  ("Y", "qt_open_folder", "_hint_folder"), ("B", "qt_back", "_hint_back")),
-             3: (("A", "add_folder", "_add_folder"), ("B", "qt_back", "_hint_back"))}
+             3: (("A", "add_folder", "_add_folder"), ("B", "qt_back", "_hint_back")),
+             4: (("A", "support_kofi", "_open_donation_page"), ("B", "qt_back", "_hint_back")),
+             5: (("B", "qt_back", "_hint_back"),)}
     HINT_COLOURS = {"A": "#2fa12f", "B": "#d9453b", "X": "#2d7dd2", "Y": "#e8b421"}
 
     def _status_bar(self):
         """The bottom line: the A, X, Y, B actions of the page (click them or press the letter), the last log
         message, and the server's state."""
-        bar = QFrame(objectName="statusbar")
+        bar = Panel(0)
         line = QHBoxLayout(bar)
-        line.setContentsMargins(18, 6, 18, 6)
-        line.setSpacing(14)
+        line.setContentsMargins(16, 6, MARGIN, 6)
+        line.setSpacing(GAP)
         self.hint_line = QHBoxLayout()
-        self.hint_line.setSpacing(14)
+        self.hint_line.setSpacing(4)
         line.addLayout(self.hint_line)
-        line.addSpacing(20)
         self.last_line = QLabel(objectName="sub")
+        self.last_line.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # a long message never widens the window
         line.addWidget(self.last_line, 1)
         self.server_line = QLabel(objectName="sub")
         line.addWidget(self.server_line)
+        self.heart = HeartButton(tr("support_short"))
+        self.heart.setToolTip(tr("qt_support"))
+        self.heart.clicked.connect(lambda: self._show_page(4))
+        line.addWidget(self.heart)
         if not hasattr(self, "letter_keys"):
             self.letter_keys = [QShortcut(QKeySequence(letter), self, activated=lambda l=letter: self._letter(l))
                                 for letter in "AXYB"]
@@ -1509,8 +1614,9 @@ class App(QMainWindow):
         self._clear(self.hint_line)
         for letter, key, method in self.HINTS[page]:
             chip = QPushButton(objectName="chip")
-            chip.setText(tr(key).split(" (")[0].lower())
+            chip.setText("\u2002" + tr(key).split(" (")[0])
             chip.setIcon(self._letter_icon(letter))
+            chip.setFocusPolicy(Qt.TabFocus)
             chip.clicked.connect(getattr(self, method))
             self.hint_line.addWidget(chip)
 
@@ -1556,18 +1662,31 @@ class App(QMainWindow):
         else:
             self._show_page(0)
 
+    def _escape(self):
+        """Leaves full screen, or closes the tool open in the page."""
+        if self.focused or self.pages.currentIndex() in self.docked:
+            self._hint_back()
+
     def _hint_folder(self):
         os.makedirs(video_folder(), exist_ok=True)
         os.startfile(video_folder())
 
     def _show_page(self, index):
         self.pages.setCurrentIndex(index)
-        self.pivots[index].setChecked(True)
+        for i, pivot in enumerate(self.pivots):      # none is lit on the support page, reached from the heart
+            pivot.setAutoExclusive(index < len(self.pivots))
+            pivot.setChecked(i == index)
         self._show_hints(index)
+        if index == 0:
+            self.views.currentWidget().setFocus()      # the arrows move through the games at once
         if index == 1 and not getattr(self, "overview_busy", False):
             self._refresh_console()
         if index == 2:
             self._show_captures()
+            if not self.audio_device.count():
+                self._fill_outputs()
+        if index == 4:
+            self._show_support_facts()
 
     def _show_log_line(self, line):
         stamp, _, text = line.partition("  ")
@@ -1590,7 +1709,15 @@ class App(QMainWindow):
         self._show_zoom()
         save_settings(self._collect_settings())
 
+    def _set_shelf_style(self, name):
+        self.carousel.set_style(name)
+        self.settings["shelf_style"] = name
+        self._show_zoom()
+        save_settings(self._collect_settings())
+
     def _show_zoom(self):
+        self.style_button.setVisible(self.views.currentIndex() == 2)
+        self.style_button.setText(tr("qt_shelf_" + self.carousel.style_name))
         tiles = self.views.currentIndex() == 1
         self.zoom.setVisible(tiles)
         self.zoom_icon.setVisible(tiles)
@@ -1617,8 +1744,8 @@ class App(QMainWindow):
         row_ = self.table.currentRow()
         return self.tiles[row_] if 0 <= row_ < len(self.tiles) else None
 
-    def _toggle_waves(self, on):
-        self.body.set_waves(on)
+    def _set_scene(self, name):
+        self.body.set_scene(name)
         save_settings(self._collect_settings())
 
     def _select(self, index):
@@ -1644,6 +1771,7 @@ class App(QMainWindow):
             self.table.setRowHidden(index, hidden)
             self.grid.item(index).setHidden(hidden)
         self.carousel.sync()
+        self._show_empty(sum(not self.grid.item(i).isHidden() for i in range(self.grid.count())))
 
     def _edit_logins(self, title, keys):
         dialog = LoginsDialog(self, title, keys)
@@ -1658,12 +1786,19 @@ class App(QMainWindow):
     def _change_language(self, code):
         if code == netiso_i18n.language():
             return
+        for page in list(self.docked):
+            self._undock(page)
+        listening = self.audio_session is not None
+        self._stop_audio()                     # its controls are rebuilt: start it again from the new ones
         self._collect_settings()
         self.settings["language"] = code
         save_settings(self.settings)
         netiso_i18n.set_language(code)
         QApplication.instance().setLayoutDirection(Qt.RightToLeft if code == "ar" else Qt.LeftToRight)
         self._build()
+        if listening:
+            self.audio_toggle.setChecked(True)
+            self._toggle_audio()
 
     # ---- support
 
@@ -1679,15 +1814,128 @@ class App(QMainWindow):
                     return
 
     def _welcome(self):
+        """First start: the installation, step by step."""
         self.settings["welcome_shown"] = True
         save_settings(self._collect_settings())
-        if ask(self, tr("welcome")):
-            self._open_donation_page()
+        self._show_page(5)
+
+    # ---- first installation (StartPage)
+
+    def start_state(self):
+        results = self.start_results or []
+        return {"folders": bool(self.tiles), "console": bool(self.links.get("ftp")),
+                "plugin": bool(results) and all(status != netiso_tools.FAIL for status, _text in results),
+                "restart": self.console_seen,
+                "play": bool(self.played)}
+
+    def start_note(self, step):
+        if step == "folders":
+            return tr("games_found", count=len(self.tiles)) if self.tiles else \
+                tr("qt_empty_scanning") if self.settings["folders"] and self.scanned is None else ""
+        if step == "console":
+            return tr("qt_console_ok") if self.links.get("ftp") else tr("start_console_none")
+        if step == "plugin":
+            if self.busy or self.start_busy:
+                return tr("start_working")
+            if self.start_error:
+                return tr("setup_failed", error=self.start_error)
+            bad = [text for status, text in self.start_results or [] if status == netiso_tools.FAIL]
+            return "\n".join(bad) if bad else tr("start_plugin_ok") if self.start_results else tr("start_console_none")
+        if step == "restart":
+            return tr("start_restart_ok") if self.start_state()["restart"] else tr("start_restart_wait") \
+                if self.server.running else tr("server_stopped")
+        if self.played:
+            return tr("start_play_ok", name=self.played)
+        return tr("start_working") if self.busy else self.log_history[-1].split("  ", 1)[-1] if self.log_history else ""
+
+    def start_enter(self, step):
+        """What a step needs as it opens: the setup test for the plugin, the server for the console to find."""
+        if step == "plugin":
+            self._start_checks()
+        elif step == "restart" and not self.server.running and self.isVisible():
+            self._toggle_server()
+
+    def start_setup(self, device):
+        settings = self._console_settings()
+        pc_ip = local_ip(settings["console_ip"]) if settings else None
+        if self.busy or pc_ip is None:
+            return
+        self.setup_device = device
+        self._run_setup(settings, pc_ip, None)
+
+    def _start_checks(self):
+        if self.start_busy or not self.console_ip.text().strip() or not self.links.get("ftp"):
+            return
+        self.start_busy = True
+        settings = dict(self._collect_settings())
+        pc_ip = local_ip(settings["console_ip"])
+        threading.Thread(target=lambda: self.events.put(
+            ("startchecks", netiso_tools.run_checks(settings, pc_ip, True))), daemon=True).start()
+
+    def _on_startchecks(self, results):
+        self.start_busy = False
+        self.start_results = results
+
+    # ---- does it work for you?
+
+    def _feedback_bar(self):
+        """A quiet line above the bottom bar, shown once after the first game: it works, or it does not."""
+        self.feedback = Panel(14)
+        line = QHBoxLayout(self.feedback)
+        line.setContentsMargins(PAD, 10, 12, 10)
+        line.setSpacing(12)
+        line.addWidget(glyph(G["pad"]))
+        self.feedback_text = QLabel(tr("feedback_ask"))
+        line.addWidget(self.feedback_text, 1)
+        self.feedback_yes = QPushButton(tr("feedback_yes"), objectName="smallgo")
+        self.feedback_yes.clicked.connect(self._feedback_good)
+        self.feedback_no = QPushButton(tr("feedback_no"), objectName="small")
+        self.feedback_no.clicked.connect(lambda: (self._close_feedback(), self._report_issue()))
+        self.feedback_star = QPushButton(tr("support_star"), objectName="smallgo")
+        self.feedback_star.clicked.connect(lambda: (self._close_feedback(), webbrowser.open(REPOSITORY)))
+        self.feedback_star.hide()
+        close = QPushButton(tr("feedback_close"), objectName="chip")
+        close.clicked.connect(self._close_feedback)
+        for button in (self.feedback_yes, self.feedback_no, self.feedback_star, close):
+            line.addWidget(button)
+        holder = QWidget(objectName="transparent")
+        around = QVBoxLayout(holder)
+        around.setContentsMargins(MARGIN, 0, MARGIN, 0)
+        around.addWidget(self.feedback)
+        self.feedback_holder = holder
+        holder.hide()
+        return holder
+
+    def _ask_feedback(self):
+        if not self.settings.get("feedback_asked"):
+            self.feedback_holder.show()
+
+    def _feedback_good(self):
+        self.settings["feedback_asked"] = True
+        self.feedback_text.setText(tr("feedback_thanks"))
+        self.feedback_yes.hide()
+        self.feedback_no.hide()
+        self.feedback_star.show()
+
+    def _close_feedback(self):
+        self.settings["feedback_asked"] = True
+        save_settings(self._collect_settings())
+        self.feedback_holder.hide()
+
+    def _on_played(self, name):
+        if not self.played and not self.settings.get("feedback_asked"):
+            self._timer(FEEDBACK_AFTER_MS, self._ask_feedback)
+        self.played = name
 
     # ---- events
 
     def _server_event(self, kind, text):
         """Called from server threads: journal lines go to the window, traces to a file."""
+        if kind == "client":
+            self.console_seen = True
+        if kind == "played":
+            self.events.put(("played", text))
+            return
         if kind == "disc":
             self.events.put(("disc", text))
             text = "%s -> disc %d" % (text[0], text[2])
@@ -1760,6 +2008,7 @@ class App(QMainWindow):
     def _on_setup(self, payload):
         self._set_busy(False)
         self._setup_finished(payload)
+        self._start_checks()
 
     def _on_update(self, tag):
         self._offer_update(tag)
@@ -1788,12 +2037,15 @@ class App(QMainWindow):
                         ("network", netiso_network.network_category(pc_ip))), daemon=True).start())
 
     def _on_address(self, payload):
-        pc_ip, old = payload
+        pc_ip, old, live = payload
         self.checked_ip = pc_ip
         self._set_console_state(True)
         if old is not None:
             self._refresh_pc_ip()
-            inform(self, tr("address_fixed_dialog"))
+            if live:
+                self._log(tr("address_fixed_live", ip=pc_ip))
+            else:
+                inform(self, tr("address_fixed_dialog"))
 
     def _on_unreachable(self, _payload):
         self._set_console_state(False)
@@ -1815,7 +2067,8 @@ class App(QMainWindow):
             "auto_detect": self.auto_detect.isChecked(),
             "group_discs": self.group_discs.isChecked(),
             "fast_read": self.fast_read.isChecked(),
-            "waves": self.waves.isChecked(),
+            "background": self.body.scene_name,
+            "intro": self.intro_toggle.isChecked(),
             "log_window": self.log_toggle.isChecked(),
             "console_ip": self.console_ip.text().strip(),
             "autostart_server": self.autostart.isChecked(),
@@ -1846,29 +2099,52 @@ class App(QMainWindow):
             self.folder_list.takeItem(self.folder_list.row(item))
         self._scan()
 
+    def _library_path(self):
+        return os.path.join(os.path.dirname(SETTINGS_PATH), "library.json")
+
+    @staticmethod
+    def _library_made_with(settings):
+        return [netiso_tools.APP_VERSION, list(settings["folders"]), settings["recursive"], settings["group_discs"]]
+
     def _scan(self, prompt=False):
         settings = self._collect_settings()
         save_settings(settings)
         folders, recursive, group_discs = list(settings["folders"]), settings["recursive"], settings["group_discs"]
         self.prompt_next_scan = prompt
         self._log(tr("scanning", count=len(folders)))
+        path, made_with = self._library_path(), self._library_made_with(settings)
+        waiting = not self.tiles and not prompt
+
+        def early(tiles):
+            netiso_iso.remember(path, made_with, tiles)      # now: the check behind can take minutes, or be cut short
+            if waiting:
+                self.events.put(("scanned", (tiles, [], None)))
 
         def work():
             snapshot = netiso_iso.snapshot(folders, recursive)
-            self.events.put(("scanned", netiso_iso.scan(folders, recursive, group_discs) + (snapshot,)))
+            tiles, errors = netiso_iso.scan(folders, recursive, group_discs, early)
+            netiso_iso.remember(path, made_with, tiles)
+            self.events.put(("scanned", (tiles, errors, snapshot)))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _show_tiles(self, tiles, errors, snapshot):
+        """snapshot is None for a first list, shown while the disks are still being read."""
         before = {tile.name for tile in self.tiles}
+        if tiles and netiso_iso.library_data(tiles) == netiso_iso.library_data(self.tiles):
+            tiles = self.tiles                  # nothing new: the list on screen stays as it is
         for tile in tiles:
             chosen = self.settings["active_discs"].get("%08X" % tile.title_id)
             if chosen in [game.disc for game in tile.games]:
                 tile.active = chosen
-        self.tiles = tiles
+        shown, self.tiles = self.tiles, tiles
         self.scanned = snapshot
-        self.server.set_tiles(tiles)
-        self._fill_tree()
+        if tiles is not shown:
+            self.server.set_tiles(tiles)
+            self._fill_tree()
+            intro = self.findChild(Intro)
+            if intro:
+                intro.under = None        # it ends on a picture of this window
         self._log(tr("games_found", count=len(tiles)))
         self._fetch_covers()
         for path, message in errors:
@@ -1881,9 +2157,11 @@ class App(QMainWindow):
     def _covers_folder(self):
         return os.path.join(os.path.dirname(SETTINGS_PATH), "covers")
 
+    def _cover_path(self, title_id):
+        return os.path.join(self._covers_folder(), "%08X.png" % title_id)
+
     def _cover(self, title_id, disc, size=COVER):
-        path = os.path.join(self._covers_folder(), "%08X.png" % title_id)
-        return saved_cover(path, disc, size) if os.path.exists(path) else None
+        return saved_cover(scaled_cover(self._cover_path(title_id), size), disc)
 
     def _sharp_cover(self, title_id, disc):
         cover = self._cover(title_id, disc, COVER_BIG)
@@ -1892,7 +2170,7 @@ class App(QMainWindow):
     def _fetch_covers(self):
         """Covers the PC does not have yet, from XboxUnity. Silent when the site cannot be
         reached: tried again at the next scan."""
-        missing = sorted({tile.title_id for tile in self.tiles if self._cover(tile.title_id, "") is None})
+        missing = sorted({tile.title_id for tile in self.tiles if not os.path.exists(self._cover_path(tile.title_id))})
         if not missing or self.covers_busy:
             return
         self.covers_busy = True
@@ -2056,6 +2334,7 @@ class App(QMainWindow):
             button.setText("%s  %d" % (tr(key), count))
         self.table.setRowCount(len(self.tiles))
         self.grid.clear()
+        images = scaled_covers([self._cover_path(tile.title_id) for tile in self.tiles])
         for index, tile in enumerate(self.tiles):
             game = tile.game()
             disc = (tr("disc_of", disc=game.disc, count=len(tile.games))
@@ -2063,7 +2342,7 @@ class App(QMainWindow):
                     if tile.multi_disc else "%d/%d" % (game.disc, game.discs))
             state = self.states.get(tile.name)
             colour = QColor(STATE_COLOURS.get(state, ORANGE))
-            cells = ("●", tile.name, disc, tr("size_gb", size=game.size / 1e9), "%08X" % tile.title_id,
+            cells = ("●", tile.name, disc, gb(game.size), "%08X" % tile.title_id,
                      os.path.dirname(game.path), "●  " + labels.get(state, tr("state_pending")))
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
@@ -2073,7 +2352,7 @@ class App(QMainWindow):
                     item.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(index, column, item)
             tile_disc = "%d/%d" % (game.disc, len(tile.games)) if tile.multi_disc else ""
-            cover = QListWidgetItem(self._cover(tile.title_id, tile_disc) or
+            cover = QListWidgetItem(saved_cover(images[index], tile_disc) or
                                     placeholder_cover(tile.name, tile.title_id, tile_disc), tile.name)
             cover.setData(Qt.UserRole, (tile.title_id, tile_disc))
             cover.setTextAlignment(Qt.AlignHCenter | Qt.AlignTop)
@@ -2198,7 +2477,7 @@ class App(QMainWindow):
             try:
                 states = netiso_console.sync(
                     settings, tiles, stub, lambda text: self.events.put(("log", text)),
-                    pc_ip, lambda old: self.events.put(("address", (pc_ip, old))), pending)
+                    pc_ip, lambda old: self.events.put(("address", (pc_ip, old, netiso_xbdm.point_plugin_at(settings["console_ip"], pc_ip)))), pending)
                 sent = sum(1 for state in states.values() if state == "netiso")
                 message = tr("sync_done", netiso=sent, console=len(states) - sent)
             except (netiso_console.ConsoleError, netiso_iso.IsoError) as error:
@@ -2209,66 +2488,6 @@ class App(QMainWindow):
                 self.events.put(("packages", (settings, pending)))
 
         threading.Thread(target=work, daemon=True).start()
-
-    def _show_apps(self):
-        """Reads launch.ini and Aurora's databases over FTP, and asks xbdm which modules run."""
-        if self.busy:
-            return
-        settings = self._console_settings()
-        if settings is None:
-            return
-        self._set_busy(True)
-        self._log(tr("apps_reading"))
-
-        def work():
-            try:
-                loaded = netiso_content.loaded_modules(settings["console_ip"])
-                ftp = netiso_console.connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
-                try:
-                    tiles = "\\" + "\\".join(settings["remote_root"].strip("/").split("/")[1:])   # /Hdd1/NetISO -> \NetISO
-                    result = netiso_content.console_apps(ftp, loaded, tiles)
-                finally:
-                    try:
-                        ftp.quit()
-                    except (OSError, ftplib.Error):
-                        pass
-            except (netiso_console.ConsoleError, netiso_content.TransferError, OSError, ftplib.Error) as error:
-                result = str(error)
-            self.events.put(("apps", result))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _show_storage(self):
-        """Free and total space of the console's hard disk and USB drives (FTP for the list, xbdm for the sizes)."""
-        if self.busy:
-            return
-        settings = self._console_settings()
-        if settings is None:
-            return
-        self._set_busy(True)
-
-        def work():
-            try:
-                ftp = netiso_console.connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
-                try:
-                    result = netiso_content.drive_spaces(ftp, settings["console_ip"])
-                finally:
-                    try:
-                        ftp.quit()
-                    except (OSError, ftplib.Error):
-                        pass
-            except (netiso_console.ConsoleError, OSError, ftplib.Error) as error:
-                result = str(error)
-            self.events.put(("storage", result))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _on_storage(self, result):
-        self._set_busy(False)
-        if isinstance(result, str):
-            inform(self, tr("storage_failed", error=result), "error")
-            return
-        StorageWindow(self, result).show()
 
     def _console_job(self, job, event):
         """Runs job(ftp, settings) on a thread with one FTP connection; posts (event, result or error text)."""
@@ -2398,16 +2617,6 @@ class App(QMainWindow):
         editor.set_values(netiso_content.plugin_slots(result.decode("latin-1")))
         inform(editor, tr("plugins_restored"))
 
-    def _on_apps(self, result):
-        self._set_busy(False)
-        if isinstance(result, str):
-            self._log(tr("apps_failed", error=result))
-            inform(self, tr("apps_failed", error=result), "error")
-            return
-        ini_path, plugins, apps = result
-        self._log(tr("apps_found", plugins=len(plugins), apps=len(apps)))
-        AppsWindow(self, ini_path, plugins, apps).show()
-
     def _check_updates(self, tile):
         """Title update and DLC state of each disc on the console; _on_tucheck shows it."""
         if self.busy:
@@ -2486,10 +2695,12 @@ class App(QMainWindow):
             fits = free is None or free >= size * 1.01 + (1 << 20)
             lines.append(tr("drive_unknown", name=name) if free is None else
                          tr("drive_free" if fits else "drive_full", name=name, free=free / (1 << 30)))
+            if fits:       # measured on HB's console: 7 MB/s to the hard disk, 2.4 to a USB stick
+                rate = 7e6 if drive.lower() == "hdd1" else 2.4e6
+                lines[-1] += ", " + tr("drive_time", minutes=max(1, round(size / rate / 60)))
             choices.append((drive, name, fits))
         box = QMessageBox(QMessageBox.Question, "NetISO Manager",
-                          tr("god_ask", name=tile.name, size=size / (1 << 30), discs=len(tile.games),
-                             minutes=max(1, size // (7 << 20) // 60)) + "\n\n" + "\n".join(lines), parent=self)
+                          tr("god_ask", name=tile.name, size=size / (1 << 30), discs=len(tile.games)) + "\n\n" + "\n".join(lines), parent=self)
         buttons = {}
         for drive, name, fits in choices:
             button = box.addButton(name, QMessageBox.AcceptRole)
@@ -2616,6 +2827,7 @@ class App(QMainWindow):
 
     def _setup_finished(self, result):
         kind, detail = result
+        self.start_error = detail if kind == "failed" else ""
         if kind == "done":
             self._log(tr("setup_done_reboot") if detail else tr("setup_done"))
         elif kind == "plugin":
@@ -2645,7 +2857,8 @@ class App(QMainWindow):
             except netiso_console.ConsoleError:
                 self.events.put(("unreachable", None))
                 return                   # console off: tried again later
-            self.events.put(("address", (pc_ip, old)))
+            live = netiso_xbdm.point_plugin_at(settings["console_ip"], pc_ip)
+            self.events.put(("address", (pc_ip, old, live)))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2715,15 +2928,12 @@ class App(QMainWindow):
     def _show_server_state(self):
         running = self.server.running
         self.server_line.setText('<span style="color:%s">\u25cf</span>&nbsp; %s' % (
-            GREEN if running else "#8c978f", tr("qt_server_line_on", port=self.server.port) if running
+            GREEN if running else "#a3ada5", tr("qt_server_line_on", port=self.server.port) if running
             else tr("qt_server_line_off")))
         self._show_ring()
         self.server_toggle.setChecked(running)
-        self.flow.set_active(running)
-        self.server_state.setText('<b>%s</b> &nbsp;·&nbsp; %s %d &nbsp;·&nbsp; <span style="color:%s">●</span> %s'
-                                  % (tr("qt_server"), tr("qt_port"), self.server.port,
-                                     GREEN if running else "#8d9699",
-                                     tr("qt_running") if running else tr("server_stopped")))
+        self.server_state.setText('%s <span style="color:%s">●</span> %s' % (
+            tr("qt_server"), GREEN if running else "#a3ada5", tr("qt_running") if running else tr("server_stopped")))
 
     def _show_playing(self):
         playing, total = self.server.status()
@@ -2865,6 +3075,321 @@ class App(QMainWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _show_homebrew(self):
+        """Emulators and homebrew, in the console page: what is known and where it goes, what the player downloaded, and
+        what is new on GitHub."""
+        settings = dict(self._collect_settings())      # without a console the list can still be read
+        dialog = QDialog(self, windowTitle=tr("hb_button"))
+        column = QVBoxLayout(dialog)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(12)
+        column.addWidget(QLabel(tr("hb_intro"), objectName="hint", wordWrap=True))
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        for key, name, pick in (("hb_add_file", G["add_folder"], self._pick_download), ("hb_add_folder", G["folder"], self._pick_unpacked)):
+            button = with_icon(QPushButton(tr(key)), name)
+            button.clicked.connect(lambda _on=False, p=pick: p(dialog, settings))
+            line.addWidget(button)
+        line.addStretch()
+        column.addLayout(line)
+        line = QHBoxLayout()
+        line.setSpacing(12)
+        line.addWidget(QLabel(tr("hb_drive"), objectName="hint"))
+        dialog.drive = QComboBox()
+        dialog.drive.setAccessibleName(tr("hb_drive"))
+        dialog.drive.addItem(tr("qt_drive_hdd"), "Hdd1")
+        dialog.drive.currentIndexChanged.connect(lambda _i: dialog.payload and self._on_homebrew((dialog, settings, dialog.payload)))
+        dialog.payload = None
+        dialog.drive.setMinimumWidth(200)
+        line.addWidget(dialog.drive)
+        line.addStretch()
+        column.addLayout(line)
+        dialog.found = QVBoxLayout()
+        column.addLayout(dialog.found)
+        dialog.list = QVBoxLayout()
+        dialog.list.setSpacing(8)
+        column.addLayout(dialog.list)
+        column.addStretch()
+        dialog.list.addWidget(QLabel(tr("hb_loading"), objectName="hint"))
+        self._dock(1, dialog)
+        self._read_homebrew(dialog, settings)
+
+    def _read_homebrew(self, dialog, settings):
+        language = netiso_i18n.language()
+
+        def work():
+            cache = os.path.join(os.path.dirname(SETTINGS_PATH), "homebrew_cache.json")
+            data = {"apps": [], "problems": [], "installed": {}, "drives": [], "console": "", "news": []}
+            try:
+                data["apps"], data["problems"] = netiso_homebrew.catalogue(language, cache)
+                data["news"] = netiso_homebrew.news({(a.get("repo") or "").lower() for a in data["apps"]}
+                                                    | {REPOSITORY.split("github.com/")[1].lower()}, cache)
+            except (OSError, ValueError, KeyError) as error:
+                text = tr("hb_github_limit") if getattr(error, "code", None) in (403, 429) else tr("hb_failed", error=error)
+                if text not in data["problems"]:
+                    data["problems"].append(text)
+            try:
+                if not settings["console_ip"]:
+                    raise netiso_console.ConsoleError(tr("start_console_none"))
+                ftp = netiso_console.connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
+                try:
+                    data["drives"] = netiso_content.drive_spaces(ftp, settings["console_ip"])
+                    data["installed"] = {name: netiso_homebrew.installed(ftp, name) for name, _f, _t in data["drives"]}
+                finally:
+                    ftp.quit()
+            except (netiso_console.ConsoleError, OSError, ftplib.Error) as error:
+                data["console"] = str(error)
+            self.events.put(("homebrew", (dialog, settings, data)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_homebrew(self, payload):
+        dialog, settings, data = payload
+        if self.docked.get(1) is not dialog:
+            return  # closed meanwhile
+        fresh, dialog.payload = dialog.payload is not data, data
+        if fresh and data["drives"]:
+            chosen = dialog.drive.currentData()
+            dialog.drive.blockSignals(True)
+            dialog.drive.clear()
+            for name, free, _total in data["drives"]:
+                label = tr("qt_drive_hdd") if name.lower() == "hdd1" else tr("qt_drive_usb", name=name)
+                dialog.drive.addItem(label + (" (%s)" % gb(free) if free is not None else ""), name)
+            dialog.drive.setCurrentIndex(max(0, dialog.drive.findData(chosen)))
+            dialog.drive.blockSignals(False)
+        drive = dialog.drive.currentData()
+        have = data["installed"].get(drive, {})
+        self._clear(dialog.list)
+        if data["console"]:
+            dialog.list.addWidget(QLabel(tr("hb_console_off", error=data["console"]), objectName="todo", wordWrap=True))
+        for problem in data["problems"]:
+            dialog.list.addWidget(QLabel(problem, objectName="todo", wordWrap=True))
+        seen = self.settings.get("guide_seen", {})
+        for kind in ("emulators", "ports", "apps", "plugins"):
+            apps = [app for app in data["apps"] if app["kind"] == kind]
+            if apps:
+                dialog.list.addSpacing(8)
+                dialog.list.addWidget(QLabel(tr("hb_kind_" + kind), objectName="label"))
+            for app in apps:
+                self._homebrew_line(dialog, settings, app, drive, have.get(app["id"]), bool(data["console"]),
+                                    bool(seen) and seen.get(app["id"]) != app.get("version", ""))
+        if fresh and data["apps"]:                 # marked as seen for the next visit
+            self.settings["guide_seen"] = {app["id"]: app.get("version", "") for app in data["apps"]}
+            save_settings(self._collect_settings())
+        if data["news"]:
+            dialog.list.addSpacing(8)
+            dialog.list.addWidget(QLabel(tr("hb_news"), objectName="label"))
+            dialog.list.addWidget(QLabel(tr("hb_news_hint"), objectName="hint", wordWrap=True))
+        for repo in data["news"]:
+            sub = ", ".join(x for x in (repo["date"], repo["license"]) if x) + ". " + repo["sentence"]
+            dialog.list.addWidget(item_line(G["code"], repo["name"], sub, self._page_button(repo["page"])))
+        dialog.list.addSpacing(8)
+        dialog.list.addWidget(QLabel(tr("hb_wikis"), objectName="label"))
+        wikis = QHBoxLayout()
+        wikis.setSpacing(8)
+        for name, address in netiso_homebrew.WIKIS:
+            button = QPushButton(name, objectName="small")
+            button.clicked.connect(lambda _on=False, a=address: webbrowser.open(a))
+            wikis.addWidget(button)
+        wikis.addStretch()
+        dialog.list.addLayout(wikis)
+        keyboard_focus(dialog)
+
+    def _page_button(self, address):
+        button = QPushButton(tr("hb_page"), objectName="small")
+        button.clicked.connect(lambda: webbrowser.open(address))
+        return button
+
+    def _homebrew_line(self, dialog, settings, app, drive, version, offline, new):
+        """One app: its state and buttons, then where it goes and what the player supplies."""
+        end = QWidget(objectName="transparent")
+        line = QHBoxLayout(end)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(8)
+        if new:
+            line.addWidget(QLabel(tr("hb_new"), objectName="todo"))
+        if app.get("page"):
+            line.addWidget(self._page_button(app["page"]))
+        installable = app.get("package") and not app.get("manual")
+        if version is not None and version == app.get("version"):
+            line.addWidget(QLabel("\u2713 " + tr("hb_installed"), objectName="ok"))
+        elif installable and not offline:
+            button = QPushButton(tr("hb_install") if version is None else tr("hb_update", version=app.get("version")),
+                                 objectName="smallgo")
+            button.clicked.connect(lambda _=False, a=app: self._install_homebrew(dialog, settings, a, drive))
+            line.addWidget(button)
+        facts = ", ".join(x for x in (app.get("version", ""), app.get("license", ""), app.get("author", "")) if x)
+        dialog.list.addWidget(item_line(app["name"][:1], app["name"], facts + ". " + app.get("sentence", ""), end))
+        where = []
+        if installable:
+            where.append(tr("hb_goes", folder="%s:\\apps\\%s" % (drive, app["id"])))
+        if app.get("needs"):
+            where.append(tr("hb_needs", needs=app["needs"]))
+        if app.get("targets") and app["targets"][0][0]:
+            where.append(tr("hb_put_in", folder=app["targets"][0][0] + "\\"))
+        if where:
+            hint = QLabel("  ".join(where), objectName="sub", wordWrap=True)
+            hint.setContentsMargins(52, 0, 12, 0)
+            dialog.list.addWidget(hint)
+        if version is not None and app.get("targets") and not offline:
+            folder = "/%s/apps/%s" % (drive, app["id"])
+            sends = QHBoxLayout()
+            sends.setContentsMargins(52, 0, 0, 0)
+            for target in netiso_homebrew.player_targets(app):
+                shown = "apps\\%s%s" % (app["id"], "\\" + target[0] if target[0] else "")
+                send = QPushButton(tr("hb_send", folder=shown), objectName="small")
+                send.clicked.connect(lambda _=False, a=app, f=folder, g=target: self._send_homebrew_files(settings, a, f, g))
+                sends.addWidget(send)
+            sends.addStretch()
+            dialog.list.addLayout(sends)
+
+    def _pick_download(self, dialog, settings):
+        path, _ = QFileDialog.getOpenFileName(self, tr("hb_add_file"), "", "*.zip *.7z *.rar *.xex")
+        if path:
+            self._inspect_download(dialog, settings, path)
+
+    def _pick_unpacked(self, dialog, settings):
+        path = QFileDialog.getExistingDirectory(self, tr("hb_add_folder"))
+        if path:
+            self._inspect_download(dialog, settings, path)
+
+    def _inspect_download(self, dialog, settings, path):
+        self._clear(dialog.found)
+        dialog.found.addWidget(QLabel(tr("hb_reading", name=os.path.basename(path)), objectName="hint"))
+        entries = [app for app in (dialog.payload or {}).get("apps", []) if not app.get("files")]
+
+        def work():
+            try:
+                result = netiso_homebrew.inspect(path, entries)
+            except (netiso_homebrew.HomebrewError, OSError) as error:
+                result = str(error)
+            self.events.put(("inspected", (dialog, settings, result)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_inspected(self, payload):
+        """Says what a downloaded file is and where it goes, and installs it on a click."""
+        dialog, settings, found = payload
+        if self.docked.get(1) is not dialog:
+            if isinstance(found, dict):
+                netiso_homebrew.discard(found)
+            return
+        self._clear(dialog.found)
+        if isinstance(found, str):
+            dialog.found.addWidget(QLabel(found, objectName="warn", wordWrap=True))
+            return
+        drive = dialog.drive.currentData()
+        size = sum(found["files"].values())
+        entry = found["entry"]
+        folder = "%s:\\apps\\%s" % (drive, entry["id"] if entry else found["name"])
+        text = tr("hb_is_" + found["kind"], name=found["name"], count=len(found["files"]), size="%.1f" % (size / 1e6),
+                  folder=folder)
+        if entry and entry.get("needs"):
+            text += " " + tr("hb_needs", needs=entry["needs"])
+        dialog.found.addWidget(QLabel(text, wordWrap=True))
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        if found["kind"] == "app":
+            button = QPushButton(tr("hb_install_here"), objectName="smallgo")
+            button.clicked.connect(lambda: self._install_found(dialog, settings, found, dialog.drive.currentData()))
+            line.addWidget(button)
+        elif found["kind"] == "plugin":
+            button = QPushButton(tr("qt_edit_plugins"), objectName="smallgo")
+            button.clicked.connect(lambda: (netiso_homebrew.discard(found), self._undock(1), self._edit_plugins()))
+            line.addWidget(button)
+        cancel = QPushButton(tr("cancel"), objectName="small")
+        cancel.clicked.connect(lambda: (netiso_homebrew.discard(found), self._clear(dialog.found)))
+        line.addWidget(cancel)
+        line.addStretch()
+        dialog.found.addLayout(line)
+        keyboard_focus(dialog)
+
+    def _homebrew_job(self, dialog, settings, name, job, prepare=lambda: None):
+        """Runs job(ftp, prepare()) -> (drive, folder) on a thread, then has Aurora scan and says whether it will show the
+        app. prepare comes before the connection: Aurora drops one left idle during a long download."""
+        if self.busy:
+            return
+        self._set_busy(True)
+
+        def work():
+            try:
+                prepared = prepare()
+                ftp = netiso_console.connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
+                try:
+                    drive, folder = job(ftp, prepared)
+                    shown = netiso_homebrew.aurora_scans(netiso_console.read_file(ftp, netiso_console.AURORA_CONTENT_DB),
+                                                         netiso_console.read_file(ftp, netiso_console.AURORA_SETTINGS_DB),
+                                                         drive, "\\apps")
+                    try:
+                        ftp.sendcmd("SITE INITIATESCAN")
+                    except ftplib.Error:
+                        pass
+                finally:
+                    ftp.quit()
+                message = tr("hb_done", name=name, folder=folder) + " " + (
+                    tr("hb_scanned") if shown else tr("hb_not_scanned", folder="%s:\\apps" % drive))
+            except (netiso_homebrew.HomebrewError, netiso_content.TransferError, netiso_console.ConsoleError, OSError,
+                    ftplib.Error) as error:
+                message = tr("hb_install_failed", name=name, error=error)
+            self.events.put(("pushed", (message, None)))
+            self.events.put(("installedapp", (dialog, message)))
+            self._read_homebrew(dialog, settings)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_installedapp(self, payload):
+        dialog, message = payload
+        if self.docked.get(1) is dialog:
+            self._clear(dialog.found)
+            dialog.found.addWidget(QLabel(message, wordWrap=True))
+
+    def _copy_progress(self, name):
+        def progress(step, done, total):
+            if step == "download":
+                self.events.put(("log", tr("hb_downloading", name=name, done=done / 1e6, total=total / 1e6)))
+            elif done == total or done % 10 == 0:
+                self.events.put(("log", tr("hb_copying", name=name, done=done, total=total)))
+        return progress
+
+    def _install_homebrew(self, dialog, settings, app, drive):
+        self._homebrew_job(dialog, settings, app["name"], lambda ftp, raw: (drive, netiso_homebrew.install(
+            ftp, app, raw, drive, self._copy_progress(app["name"]), settings["console_ip"])),
+            prepare=lambda: netiso_homebrew.download(app, self._copy_progress(app["name"])))
+
+    def _install_found(self, dialog, settings, found, drive):
+        def job(ftp, _prepared):
+            try:
+                return drive, netiso_homebrew.install_found(ftp, found, drive, self._copy_progress(found["name"]),
+                                                            settings["console_ip"])
+            finally:
+                netiso_homebrew.discard(found)
+        self._homebrew_job(dialog, settings, found["name"], job)
+
+    def _send_homebrew_files(self, settings, app, folder, target):
+        if self.busy:
+            return
+        extensions = target[1]
+        pattern = (" ".join("*" + e for e in extensions) + ";;*.*") if extensions else ""
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("hb_pick", name=app["name"]), "", pattern)
+        if not paths:
+            return
+        self._set_busy(True)
+        remote = folder + ("/" + target[0] if target[0] else "")
+
+        def work():
+            try:
+                ftp = netiso_console.connect(settings["console_ip"], settings["ftp_user"], settings["ftp_password"])
+                try:
+                    copied, skipped = netiso_homebrew.send_player_files(ftp, folder, target, paths)
+                finally:
+                    ftp.quit()
+                message = tr("hb_sent", copied=copied, skipped=skipped, folder=remote)
+            except (netiso_console.ConsoleError, netiso_content.TransferError, OSError, ftplib.Error) as error:
+                message = tr("hb_send_failed", error=error)
+            self.events.put(("pushed", (message, None)))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _copy_packages_from_pc(self):
         """XBLA games (and their DLC or updates) are packages, not discs: they cannot be streamed, they are copied."""
         if self.busy:
@@ -3001,12 +3526,13 @@ class App(QMainWindow):
         self.fetch_asked = False
         self.clip_purge = QPushButton(tr("purge_delete"), objectName="small")
         self.clip_purge.clicked.connect(self._purge_clips)
-        self.clip_timer = QTimer(self)
+        box = QWidget()
+        self.clip_timer = QTimer(box)           # box, not self: it goes with the page when the language changes
         self.clip_timer.timeout.connect(self._watch_clips)
         self.clip_timer.start(CLIP_WATCH_MS)
-        box = QWidget()
         layout = QVBoxLayout(box)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         layout.addWidget(self.record_button)
         for shown_when_needed in (self.clip_status, self.clip_fetch, self.clip_open):
             layout.addWidget(shown_when_needed)
@@ -3014,7 +3540,7 @@ class App(QMainWindow):
             row(G["gear"], tr("clip_quality"), self.clip_quality),
             row(G["gear"], tr("clip_length"), self.clip_length),
             row(G["gear"], tr("clip_drive"), self.clip_drive),
-            row(G["play"], tr("clip_audio"), self.clip_audio)], opened=False))
+            row(G["volume"], tr("clip_audio"), self.clip_audio)], opened=False))
         return box
 
     def _toggle_record(self):
@@ -3163,8 +3689,7 @@ class App(QMainWindow):
         volume_row.setContentsMargins(0, 0, 0, 0)
         volume_row.addWidget(self.audio_volume, 1)
         volume_row.addWidget(self.audio_mute)
-        self.audio_device = QComboBox()
-        self._fill_outputs()
+        self.audio_device = QComboBox()          # filled when the capture page opens: the sound library is slow to load
         self.audio_device.currentIndexChanged.connect(self._audio_prefs_changed)
         self.audio_latency = QComboBox()
         self.audio_latency.addItem(tr("audio_latency_low"), "low")
@@ -3178,12 +3703,12 @@ class App(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(row(G["wifi"], tr("audio_live"), self.audio_toggle))
-        layout.addWidget(row(G["play"], tr("audio_volume"), volume))
+        layout.addWidget(row(G["volume"], tr("audio_volume"), volume))
         layout.addWidget(collapsible(G["gear"], tr("audio_settings"), [
             row(G["screen"], tr("audio_device"), self.audio_device),
             row(G["gear"], tr("audio_latency"), self.audio_latency),
-            row(G["play"], tr("audio_autostart"), self.audio_autostart)], opened=False))
-        self.audio_health = QTimer(self)
+            row(G["volume"], tr("audio_autostart"), self.audio_autostart)], opened=False))
+        self.audio_health = QTimer(box)         # same: gone with the page when the language changes
         self.audio_health.timeout.connect(self._audio_check_health)
         self.audio_health.start(10000)
         self.audio_underruns = 0
@@ -3468,6 +3993,7 @@ class App(QMainWindow):
         self.checked_ip = None
         self._set_console_state(True)
         self._log(tr("find_found", host=best))
+        self._check_links()
         others = [h for h in hosts if h != best]
         if others:
             self._log(tr("find_others", hosts=", ".join(others)))
@@ -3527,6 +4053,8 @@ def main():
         app.setLayoutDirection(Qt.RightToLeft)
     window = App(minimized=netiso_winstart.MINIMIZED_FLAG in sys.argv[1:])
     if netiso_winstart.MINIMIZED_FLAG not in sys.argv[1:]:
+        if window.settings["intro"]:
+            window.play_intro()
         window.showMaximized()
     app.exec()
 

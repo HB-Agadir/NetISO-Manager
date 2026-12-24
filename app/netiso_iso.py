@@ -1,5 +1,6 @@
 """Reads game identifiers from Xbox 360 ISO images and builds Aurora tiles."""
 
+import copy
 import hashlib
 import json
 import os
@@ -253,24 +254,35 @@ def image_size(path):
     return os.path.getsize(path)
 
 
+def _checked_as(path):
+    return os.path.normcase(os.path.abspath(path)), (image_size(path), os.stat(path).st_mtime)
+
+
+def _is_checked(path):
+    try:
+        key, version = _checked_as(path)
+    except (IsoError, OSError):
+        return False
+    return _checked.get(key) == version
+
+
 def check_iso(path):
     """Raises IsoError when the image is cut short: some file lies beyond its end.
 
     A partial download or an interrupted copy otherwise only shows up as a game
     that freezes or crashes on the console.
     """
-    size, modified = image_size(path), os.stat(path).st_mtime
-    key = os.path.normcase(os.path.abspath(path))
-    if _checked.get(key) == (size, modified):
+    if _is_checked(path):
         return
+    key, version = _checked_as(path)
     with open_image(path) as f:
         partition = find_partition(f)
         end = 0
         for _path, sector, length, is_dir in walk_iso(f, partition):
             end = max(end, partition + sector * SECTOR + length)
-    if end > size:
+    if end > version[0]:
         raise IsoError(tr("iso_truncated"))
-    _checked[key] = (size, modified)
+    _checked[key] = version
 
 
 def extract_iso(iso_path, destination, progress=None, chunk=4 * 1024 * 1024):
@@ -624,9 +636,12 @@ def is_being_written(path):
         return True
 
 
-def scan(folders, recursive, group_discs=True):
-    """Returns (tiles, errors) for every ISO in the folders; errors are (path, message)."""
-    games, errors = [], []
+def scan(folders, recursive, group_discs=True, early=None):
+    """Returns (tiles, errors) for every ISO in the folders; errors are (path, message).
+
+    early(tiles) is called before the ISOs never checked are walked, which takes 40 s for a library of 170 games.
+    """
+    games, errors, images = [], [], []
     for path in find_isos(folders, recursive):
         try:
             if os.path.isdir(path):
@@ -642,14 +657,59 @@ def scan(folders, recursive, group_discs=True):
                     # rejects some complete repacks (a FIFA 17 one has a directory larger than its offsets can address)
                     size = image_size(path)
                 else:
-                    check_iso(path)
+                    images.append(path)
                     size = None
+            games.append(Game(path, clean_title(path), title_id, media_id, disc, discs, size))
         except (IsoError, OSError, struct.error) as error:
             errors.append((path, str(error)))
-            continue
-        games.append(Game(path, clean_title(path), title_id, media_id, disc, discs, size))
-    save_checked()
+    unchecked = [path for path in images if not _is_checked(path)]
+    if early and unchecked:
+        early(build_tiles([copy.copy(game) for game in games], group_discs))   # build_tiles renumbers the discs
+    broken = set()
+    for path in unchecked:
+        try:
+            check_iso(path)
+            save_checked()        # each time: closing the app halfway keeps what is done
+        except (IsoError, OSError, struct.error) as error:
+            errors.append((path, str(error)))
+            broken.add(path)
+    games = [game for game in games if game.path not in broken]
     return build_tiles(games, group_discs), errors
+
+
+def library_data(tiles):
+    """The tiles as plain data: what remember() writes, and what tells two readings apart."""
+    return [[tile.name, [dict(vars(game), console_key=list(game.console_key)) for game in tile.games]] for tile in tiles]
+
+
+def remember(path, made_with, tiles):
+    """Keeps the library on the PC's system disk, to show it at the next start before the game disks are read."""
+    try:
+        with open(path + ".part", "w", encoding="utf-8") as f:
+            json.dump([made_with, library_data(tiles)], f)
+        os.replace(path + ".part", path)
+    except OSError:
+        pass
+
+
+def recall(path, made_with):
+    """The tiles remember() kept, [] when there are none or when they were made with other folders or settings."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            kept, tiles = json.load(f)
+        if kept != made_with:
+            return []
+        result = []
+        for name, games in tiles:
+            discs = []
+            for values in games:
+                game = Game.__new__(Game)          # not Game(): it reads the disk, which may be asleep
+                game.__dict__.update(values, console_key=tuple(values["console_key"]))
+                discs.append(game)
+            result.append(Tile(name, discs))
+        return result
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return []
 
 
 FAST_REQUEST_SIZE = 0x7800  # bytes per read request asked of the plugin; 0 keeps its own 0x1000

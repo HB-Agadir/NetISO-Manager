@@ -1,5 +1,79 @@
 # Changelog
 
+## 2.2.0
+
+A guided first installation, an install helper for emulators and homebrew, Brazilian Portuguese, and a new look.
+
+Tested on one real console (RGH Slim, dashboard 17559, Aurora 0.7b.2) where it says so. Those tests ran this version's code from the project, not by clicking through the installed app.
+
+### First installation, step by step
+
+- **Five steps, from the PC to the first game:** your games, your console, the plugin, the restart, the first game. Each step is ticked only when it really works. It opens on a first start, and later from the settings.
+- The page was checked on the PC. It was not followed from start to finish on a console that never had NetISO.
+
+### Emulators and apps
+
+The Manager is not a store. It knows a list of scene projects, where their files come from and where they go on the console.
+
+- **Known projects:** emulators, games ported to the 360, apps and plugins, among them Harissa64, SwanStation, XenonDS, Moonlight360 and Tube360. Most install in one click: the file comes from the project's own release or from the signed catalogue of xenosworks' Homebrew App Store, and is checked before anything is copied. Plugins go through the plugin editor, and a few projects only show where to download them.
+- **Install a downloaded file:** give it an archive or a folder. It says whether it is an app, a plugin, a game update, a XeLL program or source code, and puts an app in the right place.
+- **Send my files:** copies your own games to the folder the emulator reads, checked, skipping those already there. No game, BIOS or key is supplied.
+- **New from the scene:** projects updated recently on GitHub. Nobody checked them for you, so read their page first.
+- **Tested on the console:** Harissa64 2.2.2 downloaded, installed on the hard disk (12 files, checked) and started up to its language screen. No N64 game was tried, and neither were the other projects.
+- Aurora lists an app only when its folder is in Aurora's scan paths. The Manager tells you which folder to add.
+
+### A faster start
+
+- **Your games show at once.** The Manager remembers the library and shows it before reading the disks again. On a first start the list no longer waits for the full check of every ISO, which goes on behind and keeps its results even if you close the app. Measured on the PC with 174 games on two hard disks: 1.6 seconds before the list appears on a first start, against 41 seconds for the full check.
+- A cut or damaged ISO can therefore show for a moment, until its check removes it from the list. The log says why.
+
+### Playing from the PC
+
+- **The PC changed address?** The Manager gives the new one to the running plugin, with no restart. Tested on the console: it reconnected 11 seconds after the right address was written.
+- **Play right after the server starts** used to send the console back to Aurora, because the plugin was not ready. Play now waits for it. Tested on the console with Call of Duty: Advanced Warfare.
+
+### Plugins
+
+- **NetISOHub with two plugins:** tested on the console, it loaded JRPC2 and X360Remap ("2 loaded, 0 failed") from a single DashLaunch slot.
+- **Saving from the plugin editor:** tested on the console. One line of `launch.ini` changed out of 300, and the backup was identical to the old file.
+- **"The console has not loaded these plugins yet":** leaving Aurora does not reload plugins, the console must be fully switched off. The console page now says so when the console still runs the old ones. Without NetISOHub it sees plugins you added, not plugins you removed.
+
+### Install and back up
+
+- **Games on a USB drive (GOD):** tested on the console. Superstars V8 Racing (3.5 GB) was installed on a USB stick and started from it, without the PC. It took 24 minutes on that stick, about 2.4 MB/s, against about 7 MB/s for the hard disk. The question now gives a time for each drive.
+- **Full DLC backup:** tested on the console, 19 DLC (16 GB), each file checked by CRC. The console restarted in the middle: the second run skipped the 4 files already copied.
+
+### The look
+
+- **An opening animation:** four ribbons of light close into the console's ring. A click or a key skips it, and a switch in the settings turns it off.
+- **Six styles for the game shelf:** arc, line-up, big wheel, orbit, cards and wave. Choose one next to the view buttons, the Manager remembers it.
+- **Frosted glass panels** and one scale of spacing and text for every page.
+- **Backgrounds:** waves, aurora, bubbles, sparks, rings, or none, in the settings. Nothing moves when Windows has animations switched off.
+- **Support page:** the heart in the bottom bar. It sends a few bubbles once, 4 minutes after the start.
+- **One question after your first game:** does it work? "No" leads to the problem page on GitHub. Nothing is sent by itself.
+
+### Languages and guides
+
+- **Brazilian Portuguese** joins French, English and Arabic. No native speaker has reviewed it yet: corrections are welcome.
+- The app starts in the language of Windows when it has it.
+- The guides are rewritten for the new interface, in French, English and Portuguese.
+
+### Fixed
+
+- Changing the language left the old window's live sound running.
+- A crash while the settings were being saved could damage the file.
+- Some texts and buttons were hidden in a small window.
+- A console that is off could look as if it answered when an antivirus filters the network. Only a real FTP greeting counts now.
+- The app said "The game is up to date" from the update file alone. It now says the console may refuse to apply it.
+
+### Known issues
+
+- **A title update in the right place is not always applied.** On the test console, update 17 of Call of Duty: Advanced Warfare was ignored, both from the PC and from the copy on the hard disk, although it was made for that exact disc. The game itself runs. The cause is not known, and no other game's update was tried. Check the version number shown in the game.
+- Installing the NetISO plugin itself on a USB drive was not tried on the console.
+- `launch.ini` stays where it was. A console with no hard disk at all is still not covered.
+- "Empty the console's clips" was not tried on the console.
+- GitHub answers 60 questions an hour. Past that, the list of apps shows what it already knows.
+
 ## 2.1.3
 
 Tested on a real console (RGH Slim, dashboard 17559, Aurora 0.7b.2) unless marked otherwise.

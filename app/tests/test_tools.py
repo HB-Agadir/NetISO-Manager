@@ -3,6 +3,8 @@ import hashlib
 import io
 import json
 import os
+import socket
+import threading
 import sys
 import tempfile
 import unittest
@@ -65,12 +67,25 @@ class VersionTests(unittest.TestCase):
 
 class FindTests(unittest.TestCase):
     def test_consoles_with_both_servers_come_first(self):
-        open_ports = {("192.0.2.50", 21), ("192.0.2.9", 21), ("192.0.2.9", 9999),
+        open_ports = {("192.0.2.50", 21), ("192.0.2.60", 21),   # .60: the port opens but nobody speaks FTP
+                      ("192.0.2.9", 21), ("192.0.2.9", 9999),
                       ("192.0.2.77", 9999)}
         with mock.patch.object(netiso_tools, "_open",
                                side_effect=lambda h, p, t: (h, p) in open_ports):
-            found = netiso_tools.find_consoles("192.0.2.101")
+            with mock.patch.object(netiso_tools, "ftp_answers", side_effect=lambda h, t=2: h != "192.0.2.60"):
+                found = netiso_tools.find_consoles("192.0.2.101")
         self.assertEqual(found, ["192.0.2.9", "192.0.2.50"])
+
+    def test_an_open_port_that_says_nothing_is_not_a_console(self):
+        for greeting, expected in ((b"220 Aurora\r\n", True), (b"", False)):
+            with socket.create_server(("127.0.0.1", 0)) as server, \
+                    mock.patch.object(netiso_tools, "FTP_PORT", server.getsockname()[1]):
+                def answer(s=server, g=greeting):
+                    connection = s.accept()[0]
+                    connection.sendall(g)
+                    connection.close()
+                threading.Thread(target=answer, daemon=True).start()
+                self.assertEqual(netiso_tools.ftp_answers("127.0.0.1"), expected)
 
     def test_bad_address(self):
         self.assertEqual(netiso_tools.find_consoles("not an address"), [])
@@ -133,6 +148,7 @@ class ChecksTests(unittest.TestCase):
                     "http_user": "", "http_password": ""}
         with mock.patch.object(netiso_tools.netiso_network, "network_category", return_value=network), \
                 mock.patch.object(netiso_tools, "_open", return_value=reachable), \
+                mock.patch.object(netiso_tools, "ftp_answers", return_value=reachable), \
                 mock.patch.object(netiso_tools, "is_aurora", return_value=aurora), \
                 mock.patch.object(netiso_console, "connect", return_value=Ftp()), \
                 mock.patch.object(netiso_console, "read_file", side_effect=lambda f, p: files.get(p)), \
