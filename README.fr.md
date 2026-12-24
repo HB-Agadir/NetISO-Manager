@@ -10,6 +10,10 @@ Vos jeux restent sur le PC. Ils apparaissent dans Aurora comme des jeux install�
 
 **[Télécharger la dernière version](https://github.com/HB-Agadir/NetISO-Manager/releases/latest)** · Gratuit et open source (GPL-3.0) · [Soutenir le projet sur Ko-fi](https://ko-fi.com/x360remap)
 
+**La vidéo de 2 minutes (en anglais) :**
+
+[![Voir la vidéo de NetISO Manager sur YouTube](https://i.ytimg.com/vi/OpM56HxGazg/maxresdefault.jpg)](https://www.youtube.com/watch?v=OpM56HxGazg)
+
 ![La page jeux : votre bibliothèque sur une étagère, Jouer et les actions](docs/screenshots/2.2.0/games.png)
 
 ## Ce que vous pouvez faire
